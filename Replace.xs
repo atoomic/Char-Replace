@@ -49,6 +49,10 @@ SV *_compile_map( pTHX_ SV *map );
 
 /* HOLD_ARG: the Perl stack holds no references, so take one for the call
  * before any FETCH (on another argument) can free this one */
+#ifndef UNLIKELY
+#define UNLIKELY(cond) (cond)
+#endif
+
 #define HOLD_ARG(sv) sv_2mortal( SvREFCNT_inc_simple_NN( sv ) )
 
 #define COMPILED_MAP_CLASS "Char::Replace::CompiledMap"
@@ -534,20 +538,34 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
 
     c = (unsigned char) *ptr;
 
-    /* fast lane: a plain string entry that needs no re-encoding */
+    /* fast lane: a plain string entry, or an integer entry for one byte */
     if ( (SSize_t) c <= map_top && ary[c] && !( is_utf8 && c >= 0x80 ) ) {
       SV *e = ary[c];
-      if ( ( SvFLAGS(e) & (SVf_POK | SVs_GMG) ) == SVf_POK ) {
+      U32 fl = SvFLAGS(e);
+      if ( ( fl & (SVf_POK | SVs_GMG) ) == SVf_POK ) {
         STRLEN slen = SvCUR(e);
         const char *rp = SvPVX(e);
+        int e_utf8 = SvUTF8(e) ? 1 : 0;
         if ( slen == 0 ) {
           --ix_newstr;
           continue;
         }
-        if ( out_utf8 && !SvUTF8(e) && slen <= ((STRLEN)-1) / 4 ) {
+        if ( e_utf8 == out_utf8 || ( e_utf8 && !has_high_byte(rp, slen) ) ) {
+          STRLEN k;
+          if ( UNLIKELY( str_size <= ix_newstr + slen ) ) {
+            STRLEN size = str_size;
+            str = ensure_buffer_space(aTHX_ reply, &size, ix_newstr + slen);
+            str_size = SvLEN(reply);
+          }
+          for ( k = 0; k < slen; ++k )
+            str[ix_newstr + k] = rp[k];
+          ix_newstr += slen - 1;
+          continue;
+        }
+        if ( !e_utf8 && slen <= ((STRLEN)-1) / 4 ) {
           /* byte entry into a UTF-8 output: bytes >= 0x80 become two bytes */
           STRLEN k;
-          if ( str_size <= ix_newstr + 2 * slen ) {
+          if ( UNLIKELY( str_size <= ix_newstr + 2 * slen ) ) {
             STRLEN size = str_size;
             str = ensure_buffer_space(aTHX_ reply, &size, ix_newstr + 2 * slen);
             str_size = SvLEN(reply);
@@ -564,16 +582,15 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
           --ix_newstr;
           continue;
         }
-        if ( ( SvUTF8(e) ? 1 : 0 ) == out_utf8 || !has_high_byte(rp, slen) ) {
-          STRLEN k;
-          if ( str_size <= ix_newstr + slen ) {
+      } else if ( ( fl & (SVf_IOK | SVf_POK | SVs_GMG | SVf_IVisUV | SVf_ROK) ) == SVf_IOK ) {
+        IV val = SvIVX(e);
+        if ( val >= 0 && ( val < 0x80 || ( val <= 0xFF && !out_utf8 ) ) ) {
+          if ( UNLIKELY( str_size <= ix_newstr + 1 ) ) {
             STRLEN size = str_size;
-            str = ensure_buffer_space(aTHX_ reply, &size, ix_newstr + slen);
+            str = ensure_buffer_space(aTHX_ reply, &size, ix_newstr + 1);
             str_size = SvLEN(reply);
           }
-          for ( k = 0; k < slen; ++k )
-            str[ix_newstr + k] = rp[k];
-          ix_newstr += slen - 1;
+          str[ix_newstr] = (char) val;
           continue;
         }
       }
