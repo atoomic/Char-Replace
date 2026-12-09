@@ -100,4 +100,25 @@ my @shapes = ( [ 16, 1000 ], [ 17, 1000 ], [ 100, 1000 ], [ 100, 5000 ], [ 1000,
     is $bad, 0, "no UTF-8 result exceeds its buffer or differs from the expected string";
 }
 
+{
+    note "sweep: integer entries after expansions, byte and UTF-8 output";
+    my @m;
+    $m[ ord '<' ] = 'XXXXXXXX';
+    $m[ ord 'a' ] = 66;
+    $m[ ord 'b' ] = 200;
+    my $bad = 0;
+    for my $n ( 0 .. 40 ) {
+        for my $tail ( 0 .. 200 ) {
+            my $got = Char::Replace::replace( ( '<' x $n ) . ( 'a' x $tail ) . 'b', \@m );
+            my $pv  = B::svref_2object( \$got );
+            $bad++ if $pv->CUR >= $pv->LEN || $got ne ( 'XXXXXXXX' x $n ) . ( 'B' x $tail ) . chr(200);
+            my $u = ( '<' x $n ) . ( 'a' x $tail ) . "\x{263a}b";
+            utf8::upgrade($u);
+            my $g2 = Char::Replace::replace( $u, \@m );
+            $bad++ if $g2 ne ( 'XXXXXXXX' x $n ) . ( 'B' x $tail ) . "\x{263a}" . chr(200);
+        }
+    }
+    is $bad, 0, "integer entries: no result exceeds its buffer or differs from the expected string";
+}
+
 done_testing;
