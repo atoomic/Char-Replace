@@ -393,6 +393,9 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
     unsigned char c = (unsigned char) *ptr;
     int  ix = (int) c;
 
+    /* room for the byte written at ix_newstr plus the trailing NUL */
+    str = ensure_buffer_space(aTHX_ reply, &str_size, ix_newstr + 1);
+
     /*
      * UTF-8 safety: when the input has the UTF-8 flag set,
      * multi-byte sequences (bytes >= 0x80) must be copied through
