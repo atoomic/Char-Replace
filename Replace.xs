@@ -414,8 +414,9 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
   /*
    * Allocate the reply SV up front and write directly into its buffer.
    * This avoids Newx + newSVpvn_flags + Safefree (one alloc + copy saved).
+   * Mortal, so a croak from Perl code (callback, FETCH, overload) frees it.
    */
-  reply = newSV( str_size );
+  reply = sv_2mortal( newSV( str_size ) );
   SvPOK_on(reply);
   str = SvPVX(reply);
 
@@ -537,13 +538,11 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
         SPAGAIN;
 
         if ( SvTRUE( ERRSV ) ) {
-          /* Callback died: clean up the reply SV we allocated,
-           * then re-throw so the caller sees the original error. */
+          /* Callback died: re-throw so the caller sees the original error. */
           (void) POPs;
           PUTBACK;
           FREETMPS;
           LEAVE;
-          SvREFCNT_dec(reply);
           croak_sv( ERRSV );
         }
 
@@ -587,7 +586,7 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
   if ( is_tainted )
     SvTAINTED_on(reply);
 
-  return reply;
+  return SvREFCNT_inc_simple_NN(reply);
 }
 
 /*
