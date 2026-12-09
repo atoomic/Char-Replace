@@ -195,7 +195,8 @@ my $n = Char::Replace::replace_inplace( $str, $map );
 ```
 
 UTF-8 safety applies: multi-byte sequences are skipped, only ASCII bytes
-are eligible for replacement.
+are eligible for replacement. A replacement byte >= 0x80 cannot be written in
+place into a UTF-8 string: that croaks.
 
 ## $string = trim( $string )
 
