@@ -126,48 +126,48 @@ static inline int has_high_byte(const char *s, STRLEN n) {
 }
 
 /*
- * put_bytes: write s[0..n) at str[ix] (n >= 1), each byte >= 0x80 as two
- * UTF-8 bytes when upgrade is set; grows the buffer (room for a NUL after).
+ * put_bytes: write s[0..n) at index ix of reply's buffer (n >= 1), each byte
+ * >= 0x80 as two UTF-8 bytes when upgrade is set; grows the buffer (room for
+ * a NUL after).
  * Returns the index of the last byte written.
  */
-static STRLEN put_bytes(pTHX_ SV *reply, char **str, STRLEN *str_size, STRLEN ix,
+static STRLEN put_bytes(pTHX_ SV *reply, STRLEN ix,
                         const char *s, STRLEN n, int upgrade) {
   STRLEN k, out = n;
+  STRLEN size = SvLEN(reply);
+  char *str;
   if ( upgrade ) {
     for ( k = 0; k < n; ++k )
       if ( (unsigned char) s[k] >= 0x80 )
         ++out;
   }
-  *str = ensure_buffer_space(aTHX_ reply, str_size, ix + out);
+  str = ensure_buffer_space(aTHX_ reply, &size, ix + out);
   for ( k = 0; k < n; ++k ) {
     unsigned char b = (unsigned char) s[k];
     if ( upgrade && b >= 0x80 ) {
-      (*str)[ix++] = (char) (0xC0 | (b >> 6));
-      (*str)[ix++] = (char) (0x80 | (b & 0x3F));
+      str[ix++] = (char) (0xC0 | (b >> 6));
+      str[ix++] = (char) (0x80 | (b & 0x3F));
     } else {
-      (*str)[ix++] = (char) b;
+      str[ix++] = (char) b;
     }
   }
   return ix - 1;
 }
 
 /*
- * put_pv: write a replacement string at str[ix] like put_bytes.  A UTF-8
- * replacement with non-ASCII bytes first switches a byte output to UTF-8
- * (*out_utf8 = 1); a byte replacement into a UTF-8 output is upgraded.
+ * put_pv: write a replacement string at index ix like put_bytes.  A UTF-8
+ * replacement with non-ASCII bytes first upgrades a byte output (SvUTF8 of
+ * reply tracks the output); a byte replacement into a UTF-8 output is upgraded.
  */
-static STRLEN put_pv(pTHX_ SV *reply, char **str, STRLEN *str_size, STRLEN ix,
-                     const char *s, STRLEN n, int s_utf8, int *out_utf8) {
-  if ( s_utf8 && !*out_utf8 && has_high_byte(s, n) ) {
-    (*str)[ix] = '\0';
+static STRLEN put_pv(pTHX_ SV *reply, STRLEN ix,
+                     const char *s, STRLEN n, int s_utf8) {
+  if ( s_utf8 && !SvUTF8(reply) && has_high_byte(s, n) ) {
+    SvPVX(reply)[ix] = '\0';
     SvCUR_set(reply, ix);
     sv_utf8_upgrade(reply);
-    *str = SvPVX(reply);
-    *str_size = SvLEN(reply);
     ix = SvCUR(reply);
-    *out_utf8 = 1;
   }
-  return put_bytes(aTHX_ reply, str, str_size, ix, s, n, *out_utf8 && !s_utf8);
+  return put_bytes(aTHX_ reply, ix, s, n, SvUTF8(reply) && !s_utf8);
 }
 
 /*
@@ -445,6 +445,11 @@ static char *_private_copy(pTHX_ const char *ptr, STRLEN n) {
   return SvPVX( sv_2mortal( newSVpvn( ptr, n ) ) );
 }
 
+/* PUT_SLOW: run a put_* helper in _replace_str, then reload the buffer locals */
+#define PUT_SLOW(call) \
+  do { ix_newstr = (call); str = SvPVX(reply); str_size = SvLEN(reply); \
+       out_utf8 = SvUTF8(reply) ? 1 : 0; } while (0)
+
 SV *_replace_str( pTHX_ SV *sv, SV *map ) {
   STRLEN len;
   char *src;
@@ -512,16 +517,48 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
   reply = sv_2mortal( newSV( str_size ) );
   SvPOK_on(reply);
   str = SvPVX(reply);
+  str_size = SvLEN(reply);
+  if ( out_utf8 )
+    SvUTF8_on(reply);
 
   /* callbacks may drop the caller's last reference to the map */
   sv_2mortal( SvREFCNT_inc_simple_NN( (SV *)mapav ) );
 
   for ( i = 0; i < len; ++i, ++ptr, ++ix_newstr ) {
-    unsigned char c = (unsigned char) *ptr;
-    int  ix = (int) c;
+    unsigned char c;
+    int  ix;
+
+    /* copy the run of bytes the map leaves alone, within the buffer's room */
+    {
+      const char *p = ptr;
+      char *d = str + ix_newstr;
+      STRLEN n = len - i, room = str_size - ix_newstr - 1, done;
+      SV **a = ary;
+      SSize_t top = map_top;
+      int high = is_utf8 | out_utf8;
+      if ( n > room ) n = room;
+      for ( ; n; --n, ++p ) {
+        unsigned char b = (unsigned char) *p;
+        if ( (b >= 0x80 && high) || ( (SSize_t) b <= top && a[b] ) )
+          break;
+        *d++ = (char) b;
+      }
+      done = (STRLEN) (p - ptr);
+      i += done;
+      ptr += done;
+      ix_newstr += done;
+      if ( i >= len )
+        break;
+    }
+    c = (unsigned char) *ptr;
+    ix = (int) c;
 
     /* room for the byte written at ix_newstr plus the trailing NUL */
-    str = ensure_buffer_space(aTHX_ reply, &str_size, ix_newstr + 1);
+    if ( str_size <= ix_newstr + 1 ) {
+      STRLEN size = str_size;
+      str = ensure_buffer_space(aTHX_ reply, &size, ix_newstr + 1);
+      str_size = SvLEN(reply);
+    }
 
     /*
      * UTF-8 safety: when the input has the UTF-8 flag set,
@@ -537,7 +574,13 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
       if ( i + seq_len > len ) seq_len = len - i;
 
       /* copy the entire multi-byte sequence */
-      ix_newstr = put_bytes(aTHX_ reply, &str, &str_size, ix_newstr, ptr, seq_len, 0);
+      if ( str_size <= ix_newstr + seq_len ) {
+        STRLEN size = str_size;
+        str = ensure_buffer_space(aTHX_ reply, &size, ix_newstr + seq_len);
+        str_size = SvLEN(reply);
+      }
+      Copy(ptr, str + ix_newstr, seq_len, char);
+      ix_newstr += seq_len - 1;
       i += seq_len - 1;
       ptr += seq_len - 1;
       continue;
@@ -547,7 +590,10 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
     if ( ix > map_top
       || !ary[ix]
       ) {
-      ix_newstr = put_bytes(aTHX_ reply, &str, &str_size, ix_newstr, (char *) &c, 1, out_utf8);
+      if ( c < 0x80 || !out_utf8 )
+        str[ix_newstr] = (char) c;
+      else
+        PUT_SLOW( put_bytes(aTHX_ reply, ix_newstr, ptr, 1, 1) );
       continue;
     } else {
       SV *entry = ary[ix];
@@ -573,15 +619,33 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
         if ( slen == 0  ) {
           --ix_newstr;
         } else {
-          ix_newstr = put_pv(aTHX_ reply, &str, &str_size, ix_newstr,
-                             replace, slen, SvUTF8(entry) ? 1 : 0, &out_utf8);
+          int s_utf8 = SvUTF8(entry) ? 1 : 0;
+          if ( s_utf8 == out_utf8 || !has_high_byte(replace, slen) ) {
+            /* same encoding, or ASCII: plain copy */
+            if ( str_size <= ix_newstr + slen ) {
+              STRLEN size = str_size;
+              str = ensure_buffer_space(aTHX_ reply, &size, ix_newstr + slen);
+              str_size = SvLEN(reply);
+            }
+            {
+              STRLEN k;
+              for ( k = 0; k < slen; ++k )
+                str[ix_newstr + k] = replace[k];
+            }
+            ix_newstr += slen - 1;
+          } else {
+            PUT_SLOW( put_pv(aTHX_ reply, ix_newstr, replace, slen, s_utf8) );
+          }
         }
       } else if ( SvIOK( entry ) || SvNOK( entry ) ) {
         /* IV/NV support: treat the integer value as an ordinal (chr) */
         IV val = SvIV( entry );
         char b = ( val >= 0 && val <= 255 ) ? (char) val : (char) c;
         /* out-of-range values: keep original character */
-        ix_newstr = put_bytes(aTHX_ reply, &str, &str_size, ix_newstr, &b, 1, out_utf8);
+        if ( (unsigned char) b < 0x80 || !out_utf8 )
+          str[ix_newstr] = b;
+        else
+          PUT_SLOW( put_bytes(aTHX_ reply, ix_newstr, &b, 1, 1) );
       } else if ( IS_CODEREF( entry ) ) {
         /* Code ref: call the sub with the character as argument */
         dSP;
@@ -635,12 +699,12 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
           if ( slen == 0 ) {
             --ix_newstr;
           } else {
-            ix_newstr = put_pv(aTHX_ reply, &str, &str_size, ix_newstr,
-                               replace, slen, SvUTF8(result) ? 1 : 0, &out_utf8);
+            PUT_SLOW( put_pv(aTHX_ reply, ix_newstr, replace, slen,
+                             SvUTF8(result) ? 1 : 0) );
           }
         } else {
           /* undef result: keep original */
-          ix_newstr = put_bytes(aTHX_ reply, &str, &str_size, ix_newstr, (char *) &c, 1, out_utf8);
+          PUT_SLOW( put_bytes(aTHX_ reply, ix_newstr, ptr, 1, out_utf8) );
         }
 
         PUTBACK;
@@ -652,7 +716,7 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
         map_top = AvFILLp(mapav);
       } else {
         /* undef or other entry: keep original */
-        ix_newstr = put_bytes(aTHX_ reply, &str, &str_size, ix_newstr, (char *) &c, 1, out_utf8);
+        PUT_SLOW( put_bytes(aTHX_ reply, ix_newstr, ptr, 1, out_utf8) );
       } /* end - SvPOK / SvIOK / SvNOK / code ref */
 
       if ( scoped ) {
