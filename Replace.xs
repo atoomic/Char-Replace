@@ -544,6 +544,26 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
           --ix_newstr;
           continue;
         }
+        if ( out_utf8 && !SvUTF8(e) && slen <= ((STRLEN)-1) / 4 ) {
+          /* byte entry into a UTF-8 output: bytes >= 0x80 become two bytes */
+          STRLEN k;
+          if ( str_size <= ix_newstr + 2 * slen ) {
+            STRLEN size = str_size;
+            str = ensure_buffer_space(aTHX_ reply, &size, ix_newstr + 2 * slen);
+            str_size = SvLEN(reply);
+          }
+          for ( k = 0; k < slen; ++k ) {
+            unsigned char b = (unsigned char) rp[k];
+            if ( b >= 0x80 ) {
+              str[ix_newstr++] = (char) (0xC0 | (b >> 6));
+              str[ix_newstr++] = (char) (0x80 | (b & 0x3F));
+            } else {
+              str[ix_newstr++] = (char) b;
+            }
+          }
+          --ix_newstr;
+          continue;
+        }
         if ( ( SvUTF8(e) ? 1 : 0 ) == out_utf8 || !has_high_byte(rp, slen) ) {
           STRLEN k;
           if ( str_size <= ix_newstr + slen ) {
