@@ -170,7 +170,7 @@ static int _build_fast_map( pTHX_ char fast_map[256], SV **ary, SSize_t map_top 
 
 SV *_trim_sv( pTHX_ SV *sv, const char *trim_set ) {
   STRLEN len;
-  char *str = SvPV(sv, len);
+  char *str = SvPV_nomg(sv, len);
   char *end;
   SV *reply;
   int is_utf8 = SvUTF8(sv) ? 1 : 0;
@@ -223,7 +223,7 @@ IV _trim_inplace( pTHX_ SV *sv, const char *trim_set ) {
   STRLEN trail = 0;
   int is_utf8;
 
-  SvPV_force_nolen(sv);
+  SvPV_force_nomg_nolen(sv);
   str = SvPVX(sv);
   len = SvCUR(sv);
   is_utf8 = SvUTF8(sv) ? 1 : 0;
@@ -375,7 +375,7 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
     char compiled_buf[COMPILED_MAP_SIZE];
     char *compiled = _is_compiled_map(aTHX_ map, compiled_buf);
     if ( compiled ) {
-      src = SvPV(sv, len);
+      src = SvPV_nomg(sv, len);
       is_utf8 = SvUTF8(sv) ? 1 : 0;
       return _apply_fast_map(aTHX_ src, len, compiled, is_utf8, sv);
     }
@@ -383,13 +383,13 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
 
   mapav = _map_av(aTHX_ map);
   if ( !mapav || AvFILLp(mapav) < 0 ) {
-      src = SvPV(sv, len);
+      src = SvPV_nomg(sv, len);
       reply = newSVpvn_flags( src, len, SvUTF8(sv) );
       PROPAGATE_TAINT(sv, reply);
       return reply;
   }
 
-  src = SvPV(sv, len);
+  src = SvPV_nomg(sv, len);
   ptr = src;
   str_size = len + 64;
 
@@ -614,7 +614,7 @@ IV _replace_inplace( pTHX_ SV *sv, SV *map ) {
     char compiled_buf[COMPILED_MAP_SIZE];
     char *compiled = _is_compiled_map(aTHX_ map, compiled_buf);
     if ( compiled ) {
-      SvPV_force_nolen(sv);
+      SvPV_force_nomg_nolen(sv);
       str = SvPVX(sv);
       len = SvCUR(sv);
       is_utf8 = SvUTF8(sv) ? 1 : 0;
@@ -631,7 +631,7 @@ IV _replace_inplace( pTHX_ SV *sv, SV *map ) {
   }
 
   /* make the SV writable (COW handling) */
-  SvPV_force_nolen(sv);
+  SvPV_force_nomg_nolen(sv);
   str = SvPVX(sv);
   len = SvCUR(sv);
 
@@ -766,6 +766,8 @@ replace(sv, map)
   SV *sv;
   SV *map;
 CODE:
+  if ( sv )
+    SvGETMAGIC(sv);
   if ( sv && SvOK(sv) && !SvROK(sv) ) {
      RETVAL = _replace_str( aTHX_ sv, map );
   } else {
@@ -778,6 +780,8 @@ SV*
 trim(sv, ...)
   SV *sv;
 CODE:
+  if ( sv )
+    SvGETMAGIC(sv);
   if ( sv && SvOK(sv) && !SvROK(sv) ) {
      const char *trim_set = NULL;
      char trim_buf[256];
@@ -799,6 +803,8 @@ replace_inplace(sv, map)
   SV *sv;
   SV *map;
 CODE:
+  if ( sv )
+    SvGETMAGIC(sv);
   if ( sv && SvOK(sv) && !SvROK(sv) ) {
      RETVAL = _replace_inplace( aTHX_ sv, map );
   } else {
@@ -811,6 +817,8 @@ IV
 trim_inplace(sv, ...)
   SV *sv;
 CODE:
+  if ( sv )
+    SvGETMAGIC(sv);
   if ( sv && SvOK(sv) && !SvROK(sv) ) {
      const char *trim_set = NULL;
      char trim_buf[256];
@@ -861,6 +869,8 @@ PPCODE:
 
     /* magic or callbacks may run Perl code: keep SP out of their way */
     PUTBACK;
+    if ( elem )
+      SvGETMAGIC(*elem);
     if ( elem && SvOK(*elem) && !SvROK(*elem) )
       result = sv_2mortal( _trim_sv( aTHX_ *elem, trim_set ) );
     SPAGAIN;
@@ -911,11 +921,13 @@ PPCODE:
 
     /* magic may run Perl code: keep SP out of its way */
     PUTBACK;
+    if ( elem )
+      SvGETMAGIC(*elem);
     if ( !elem || !SvOK(*elem) || SvROK(*elem) ) {
       count = 0;
     } else if ( fast_map_ptr ) {
       /* Fast path: use precomputed lookup table */
-      SvPV_force_nolen(*elem);
+      SvPV_force_nomg_nolen(*elem);
       count = _apply_fast_map_inplace(fast_map_ptr, SvPVX(*elem),
                                       SvCUR(*elem),
                                       SvUTF8(*elem) ? 1 : 0);
@@ -973,12 +985,14 @@ PPCODE:
 
     /* callbacks may run Perl code and grow the stack: keep SP out of their way */
     PUTBACK;
+    if ( elem )
+      SvGETMAGIC(*elem);
     if ( !elem || !SvOK(*elem) || SvROK(*elem) ) {
       result = &PL_sv_undef;
     } else if ( fast_map_ptr ) {
       /* Fast path: use precomputed lookup table via shared helper */
       STRLEN len;
-      char *src = SvPV(*elem, len);
+      char *src = SvPV_nomg(*elem, len);
       int is_utf8 = SvUTF8(*elem) ? 1 : 0;
       result = sv_2mortal(
         _apply_fast_map(aTHX_ src, len, fast_map_ptr, is_utf8, *elem) );
