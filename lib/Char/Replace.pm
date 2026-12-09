@@ -277,7 +277,9 @@ string in the input array. Returns a list of replaced strings.
 This is more efficient than calling C<replace()> in a loop because the
 replacement map is analysed once and reused across all strings. When the
 map is eligible for the fast path (1:1 byte replacements), the 256-byte
-lookup table is built once instead of per call.
+lookup table is built once instead of per call. Both C<replace_list()> and
+C<replace_inplace_list()> snapshot a fast-path map once per call, so map changes made
+by an element's FETCH are only seen when the map takes the general path.
 
 Input elements that are C<undef> or references produce C<undef> in the
 output. Numeric values are coerced to strings.
