@@ -532,8 +532,33 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
     unsigned char c;
     int  ix;
 
-    /* copy the run of bytes the map leaves alone, within the buffer's room */
-    {
+    c = (unsigned char) *ptr;
+
+    /* fast lane: a plain string entry that needs no re-encoding */
+    if ( (SSize_t) c <= map_top && ary[c] && !( is_utf8 && c >= 0x80 ) ) {
+      SV *e = ary[c];
+      if ( ( SvFLAGS(e) & (SVf_POK | SVs_GMG) ) == SVf_POK ) {
+        STRLEN slen = SvCUR(e);
+        const char *rp = SvPVX(e);
+        if ( slen == 0 ) {
+          --ix_newstr;
+          continue;
+        }
+        if ( ( SvUTF8(e) ? 1 : 0 ) == out_utf8 || !has_high_byte(rp, slen) ) {
+          STRLEN k;
+          if ( str_size <= ix_newstr + slen ) {
+            STRLEN size = str_size;
+            str = ensure_buffer_space(aTHX_ reply, &size, ix_newstr + slen);
+            str_size = SvLEN(reply);
+          }
+          for ( k = 0; k < slen; ++k )
+            str[ix_newstr + k] = rp[k];
+          ix_newstr += slen - 1;
+          continue;
+        }
+      }
+    } else {
+      /* copy the run of bytes the map leaves alone, within the buffer's room */
       const char *p = ptr;
       char *d = str + ix_newstr;
       STRLEN n = len - i, room = str_size - ix_newstr - 1, done;
