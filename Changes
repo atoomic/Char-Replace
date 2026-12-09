@@ -2,6 +2,20 @@ Revision history for Char-Replace
 
 {{$NEXT}}
 
+- Security: fix memory safety issues in replace() and the list functions
+  (replace_list, replace_inplace_list, trim_list); replace() and
+  replace_inplace() in 0.007 are affected. Upgrade strongly recommended.
+- Change: a tied map array now croaks ("Char::Replace: tied map is not
+  supported") in every function that takes a map
+- Change: tied map entries croak in compile_map() and replace_inplace();
+  replace() reads them once per matching byte
+- Change: replace_inplace() croaks instead of writing a byte >= 0x80 into
+  a UTF-8 string
+- Change: replace() inserts replacements as characters: a byte
+  replacement >= 0x80 is upgraded into a UTF-8 result, and a replacement
+  with non-ASCII characters turns a byte-string result into a UTF-8 string
+- Fix: a tied input scalar, a tied list element or a not-yet-read $1 is
+  now read instead of being treated as undef
 - Fix: UTF-8 safety for trim/trim_inplace with custom charset — bytes
   >= 0x80 are now excluded from trimming to prevent corruption of
   multi-byte sequences (e.g. trimming "é" no longer damages "ã" which
