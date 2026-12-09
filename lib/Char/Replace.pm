@@ -127,6 +127,9 @@ taint flag from the input (not from the callback return value).
 
 =back
 
+The map must be a plain array: a tied array croaks with
+C<Char::Replace: tied map is not supported>, in every function that takes a map.
+
 view L</SYNOPSIS> or example just after.
 
 Setting a map entry to an empty string deletes the character from the output:

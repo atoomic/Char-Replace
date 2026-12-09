@@ -102,6 +102,9 @@ Map entries can be:
     a single-character string argument; for tainted input, the output string inherits the
     taint flag from the input (not from the callback return value).
 
+The map must be a plain array: a tied array croaks with
+`Char::Replace: tied map is not supported`, in every function that takes a map.
+
 view ["SYNOPSIS"](#synopsis) or example just after.
 
 Setting a map entry to an empty string deletes the character from the output:
