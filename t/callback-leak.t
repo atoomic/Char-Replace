@@ -26,7 +26,13 @@ my $map = [ (undef) x 97, sub { bless {}, 'Boom' } ];
 
 like dies { Char::Replace::replace( $in, $map ) }, qr/^boom/, "stringification error reaches the caller";
 
-if ( defined rss_kb() ) {
+# ASan and valgrind hold freed memory back, so RSS does not reflect leaks
+my $instrumented = $ENV{ASAN_OPTIONS} || ( $ENV{LD_PRELOAD} || '' ) =~ /valgrind|vgpreload/;
+
+if ($instrumented) {
+    note "memory checker detected: RSS check skipped";
+}
+elsif ( defined rss_kb() ) {
     eval { Char::Replace::replace( $in, $map ) } for 1 .. 20;    # warm up the allocator
     my $before = rss_kb();
     eval { Char::Replace::replace( $in, $map ) } for 1 .. 200;
