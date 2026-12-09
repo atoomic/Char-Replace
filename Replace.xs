@@ -65,6 +65,20 @@ static inline char *_is_compiled_map(pTHX_ SV *map) {
 }
 
 /*
+ * _map_av: return the array behind a map ref, or NULL when map is not an
+ * array ref.  Croaks on a tied array (AvARRAY is not the tied data).
+ */
+static AV *_map_av(pTHX_ SV *map) {
+  AV *av;
+  if ( !map || !SvROK(map) || SvTYPE(SvRV(map)) != SVt_PVAV )
+    return NULL;
+  av = (AV *)SvRV(map);
+  if ( SvRMAGICAL(av) && mg_find((SV *)av, PERL_MAGIC_tied) )
+    croak("Char::Replace: tied map is not supported");
+  return av;
+}
+
+/*
  * _build_trim_set: populate a 256-byte boolean lookup table from a
  * charset string. Each byte in the charset marks a character to trim.
  * The table is zeroed first, then set to 1 for each byte in chars.
@@ -352,9 +366,8 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
     }
   }
 
-  if ( !map || !SvROK(map) || SvTYPE(SvRV(map)) != SVt_PVAV
-    || AvFILL( SvRV(map) ) < 0
-    ) {
+  mapav = _map_av(aTHX_ map);
+  if ( !mapav || AvFILLp(mapav) < 0 ) {
       src = SvPV(sv, len);
       reply = newSVpvn_flags( src, len, SvUTF8(sv) );
       PROPAGATE_TAINT(sv, reply);
@@ -365,9 +378,8 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
   ptr = src;
   str_size = len + 64;
 
-  mapav = (AV *)SvRV(map);
   ary = AvARRAY(mapav);
-  map_top = AvFILL(mapav);
+  map_top = AvFILLp(mapav);
   is_utf8 = SvUTF8(sv) ? 1 : 0;
   is_tainted = SvTAINTED(sv) ? 1 : 0;
 
@@ -578,9 +590,8 @@ IV _replace_inplace( pTHX_ SV *sv, SV *map ) {
     }
   }
 
-  if ( !map || !SvROK(map) || SvTYPE(SvRV(map)) != SVt_PVAV
-    || AvFILL( SvRV(map) ) < 0
-    ) {
+  mapav = _map_av(aTHX_ map);
+  if ( !mapav || AvFILLp(mapav) < 0 ) {
       return 0; /* no valid map, nothing to do */
   }
 
@@ -589,9 +600,8 @@ IV _replace_inplace( pTHX_ SV *sv, SV *map ) {
   str = SvPVX(sv);
   len = SvCUR(sv);
 
-  mapav = (AV *)SvRV(map);
   ary = AvARRAY(mapav);
-  map_top = AvFILL(mapav);
+  map_top = AvFILLp(mapav);
   is_utf8 = SvUTF8(sv) ? 1 : 0;
 
   /*
@@ -679,15 +689,15 @@ SV *_compile_map( pTHX_ SV *map ) {
   SV *obj;
   SV *ref;
 
-  if ( !map || !SvROK(map) || SvTYPE(SvRV(map)) != SVt_PVAV )
+  mapav = _map_av(aTHX_ map);
+  if ( !mapav )
     croak("compile_map: argument must be an array reference");
 
-  mapav = (AV *)SvRV(map);
-  if ( AvFILL(mapav) < 0 )
+  if ( AvFILLp(mapav) < 0 )
     croak("compile_map: empty map");
 
   ary = AvARRAY(mapav);
-  map_top = AvFILL(mapav);
+  map_top = AvFILLp(mapav);
 
   if ( !_build_fast_map( aTHX_ fast_map, ary, map_top ) )
     croak("compile_map: map contains entries not eligible for compilation"
@@ -850,11 +860,10 @@ PPCODE:
   }
 
   /* Build fast map from array if not already compiled */
-  if ( !fast_map_ptr && map && SvROK(map)
-       && SvTYPE(SvRV(map)) == SVt_PVAV
-       && AvFILL(SvRV(map)) >= 0 ) {
-    AV *mapav = (AV *)SvRV(map);
-    if ( _build_fast_map( aTHX_ fast_map, AvARRAY(mapav), AvFILL(mapav) ) )
+  if ( !fast_map_ptr ) {
+    AV *mapav = _map_av(aTHX_ map);
+    if ( mapav && AvFILLp(mapav) >= 0
+         && _build_fast_map( aTHX_ fast_map, AvARRAY(mapav), AvFILLp(mapav) ) )
       fast_map_ptr = fast_map;
   }
 
@@ -917,11 +926,10 @@ PPCODE:
   }
 
   /* Build fast map from array if not already compiled */
-  if ( !fast_map_ptr && map && SvROK(map)
-       && SvTYPE(SvRV(map)) == SVt_PVAV
-       && AvFILL(SvRV(map)) >= 0 ) {
-    AV *mapav = (AV *)SvRV(map);
-    if ( _build_fast_map( aTHX_ fast_map, AvARRAY(mapav), AvFILL(mapav) ) )
+  if ( !fast_map_ptr ) {
+    AV *mapav = _map_av(aTHX_ map);
+    if ( mapav && AvFILLp(mapav) >= 0
+         && _build_fast_map( aTHX_ fast_map, AvARRAY(mapav), AvFILLp(mapav) ) )
       fast_map_ptr = fast_map;
   }
 
