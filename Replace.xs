@@ -791,12 +791,14 @@ PPCODE:
   for ( i = 0; i < num_strings; ++i ) {
     SV **elem = av_fetch(strings, i, 0);
 
-    if ( !elem || !SvOK(*elem) || SvROK(*elem) ) {
-      PUSHs( &PL_sv_undef );
-      continue;
-    }
+    SV *result = &PL_sv_undef;
 
-    PUSHs( sv_2mortal( _trim_sv( aTHX_ *elem, trim_set ) ) );
+    /* magic or callbacks may run Perl code: keep SP out of their way */
+    PUTBACK;
+    if ( elem && SvOK(*elem) && !SvROK(*elem) )
+      result = sv_2mortal( _trim_sv( aTHX_ *elem, trim_set ) );
+    SPAGAIN;
+    PUSHs( result );
   }
 }
 
@@ -818,6 +820,11 @@ PPCODE:
   strings = (AV *)SvRV(strings_ref);
   num_strings = av_len(strings) + 1;
 
+  /* callbacks may drop the caller's last reference to either array */
+  sv_2mortal( SvREFCNT_inc_simple_NN( (SV *)strings ) );
+  if ( map )
+    sv_2mortal( SvREFCNT_inc_simple_NN( map ) );
+
   /* Check for compiled map first (precomputed 256-byte lookup) */
   {
     char *compiled = _is_compiled_map(aTHX_ map);
@@ -839,26 +846,26 @@ PPCODE:
   for ( i = 0; i < num_strings; ++i ) {
     SV **elem = av_fetch(strings, i, 0);
 
-    if ( !elem || !SvOK(*elem) || SvROK(*elem) ) {
-      PUSHs( sv_2mortal( newSViv(0) ) );
-      continue;
-    }
+    IV count = 0;
 
-    if ( fast_map_ptr ) {
+    /* magic may run Perl code: keep SP out of its way */
+    PUTBACK;
+    if ( !elem || !SvOK(*elem) || SvROK(*elem) ) {
+      count = 0;
+    } else if ( fast_map_ptr ) {
       /* Fast path: use precomputed lookup table */
-      IV count;
       SvPV_force_nolen(*elem);
       count = _apply_fast_map_inplace(fast_map_ptr, SvPVX(*elem),
                                       SvCUR(*elem),
                                       SvUTF8(*elem) ? 1 : 0);
       if ( count )
         SvSETMAGIC(*elem);
-      PUSHs( sv_2mortal( newSViv(count) ) );
     } else {
       /* General path: delegate to _replace_inplace per element */
-      PUSHs( sv_2mortal( newSViv(
-        _replace_inplace( aTHX_ *elem, map ) ) ) );
+      count = _replace_inplace( aTHX_ *elem, map );
     }
+    SPAGAIN;
+    PUSHs( sv_2mortal( newSViv(count) ) );
   }
 }
 
@@ -880,6 +887,11 @@ PPCODE:
   strings = (AV *)SvRV(strings_ref);
   num_strings = av_len(strings) + 1;
 
+  /* callbacks may drop the caller's last reference to either array */
+  sv_2mortal( SvREFCNT_inc_simple_NN( (SV *)strings ) );
+  if ( map )
+    sv_2mortal( SvREFCNT_inc_simple_NN( map ) );
+
   /* Check for compiled map first (precomputed 256-byte lookup) */
   {
     char *compiled = _is_compiled_map(aTHX_ map);
@@ -901,21 +913,24 @@ PPCODE:
   for ( i = 0; i < num_strings; ++i ) {
     SV **elem = av_fetch(strings, i, 0);
 
-    if ( !elem || !SvOK(*elem) || SvROK(*elem) ) {
-      PUSHs( &PL_sv_undef );
-      continue;
-    }
+    SV *result = &PL_sv_undef;
 
-    if ( fast_map_ptr ) {
+    /* callbacks may run Perl code and grow the stack: keep SP out of their way */
+    PUTBACK;
+    if ( !elem || !SvOK(*elem) || SvROK(*elem) ) {
+      result = &PL_sv_undef;
+    } else if ( fast_map_ptr ) {
       /* Fast path: use precomputed lookup table via shared helper */
       STRLEN len;
       char *src = SvPV(*elem, len);
       int is_utf8 = SvUTF8(*elem) ? 1 : 0;
-      PUSHs( sv_2mortal(
-        _apply_fast_map(aTHX_ src, len, fast_map_ptr, is_utf8, *elem) ) );
+      result = sv_2mortal(
+        _apply_fast_map(aTHX_ src, len, fast_map_ptr, is_utf8, *elem) );
     } else {
       /* General path: delegate to _replace_str per element */
-      PUSHs( sv_2mortal( _replace_str( aTHX_ *elem, map ) ) );
+      result = sv_2mortal( _replace_str( aTHX_ *elem, map ) );
     }
+    SPAGAIN;
+    PUSHs( result );
   }
 }
