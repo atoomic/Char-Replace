@@ -3,8 +3,9 @@ Revision history for Char-Replace
 {{$NEXT}}
 
 - Security: fix memory safety issues in replace() and the list functions
-  (replace_list, replace_inplace_list, trim_list); replace() and
-  replace_inplace() in 0.007 are affected. Upgrade strongly recommended.
+  (replace_list, replace_inplace_list, trim_list); replace() in every
+  release from 0.001 to 0.007 and replace_inplace() in 0.007 are affected.
+  Upgrade strongly recommended.
 - Change: a tied map array now croaks ("Char::Replace: tied map is not
   supported") in every function that takes a map
 - Change: compile_map() croaks on a tied map entry; replace_inplace()
