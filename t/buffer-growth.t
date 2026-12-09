@@ -81,4 +81,23 @@ my @shapes = ( [ 16, 1000 ], [ 17, 1000 ], [ 100, 1000 ], [ 100, 5000 ], [ 1000,
     is $bad, 0, "no result exceeds its buffer or differs from the expected string";
 }
 
+{
+    note "sweep: UTF-8 sequences of every length crossing a buffer doubling";
+    my $map = [];
+    $map->[ ord 'x' ] = 'XXXXXXXX';
+    my $bad = 0;
+    for my $char ( "\x{e9}", "\x{263a}", "\x{1f600}" ) {
+        for my $n ( 0 .. 24 ) {
+            for my $tail ( 0 .. 120 ) {
+                my $in = ( 'x' x $n ) . ( $char x $tail );
+                utf8::upgrade($in);
+                my $got = Char::Replace::replace( $in, $map );
+                my $pv  = B::svref_2object( \$got );
+                $bad++ if $pv->CUR >= $pv->LEN || $got ne ( 'XXXXXXXX' x $n ) . ( $char x $tail );
+            }
+        }
+    }
+    is $bad, 0, "no UTF-8 result exceeds its buffer or differs from the expected string";
+}
+
 done_testing;
