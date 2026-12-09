@@ -967,11 +967,12 @@ CODE:
   if ( items >= 2 )
     HOLD_ARG(ST(1));
   SvGETMAGIC(sv);
+  /* $chars FETCH may change the input: run it before testing the input */
+  if ( items >= 2 )
+    SvGETMAGIC(ST(1));
   if ( sv && SvOK(sv) && !SvROK(sv) ) {
      const char *trim_set = NULL;
      char trim_buf[256];
-     if ( items >= 2 )
-       SvGETMAGIC(ST(1));
      if ( items >= 2 && SvOK(ST(1)) && !SvROK(ST(1)) ) {
        STRLEN chars_len;
        const char *chars = SvPV_nomg(ST(1), chars_len);
@@ -1009,11 +1010,12 @@ CODE:
   if ( items >= 2 )
     HOLD_ARG(ST(1));
   SvGETMAGIC(sv);
+  /* $chars FETCH may change the input: run it before testing the input */
+  if ( items >= 2 )
+    SvGETMAGIC(ST(1));
   if ( sv && SvOK(sv) && !SvROK(sv) ) {
      const char *trim_set = NULL;
      char trim_buf[256];
-     if ( items >= 2 )
-       SvGETMAGIC(ST(1));
      if ( items >= 2 && SvOK(ST(1)) && !SvROK(ST(1)) ) {
        STRLEN chars_len;
        const char *chars = SvPV_nomg(ST(1), chars_len);
