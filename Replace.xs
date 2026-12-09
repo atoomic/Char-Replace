@@ -392,6 +392,9 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
   SvPOK_on(reply);
   str = SvPVX(reply);
 
+  /* callbacks may drop the caller's last reference to the map */
+  sv_2mortal( SvREFCNT_inc_simple_NN( (SV *)mapav ) );
+
   for ( i = 0; i < len; ++i, ++ptr, ++ix_newstr ) {
     unsigned char c = (unsigned char) *ptr;
     int  ix = (int) c;
@@ -522,6 +525,10 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
         PUTBACK;
         FREETMPS;
         LEAVE;
+
+        /* the callback may have resized or emptied the map */
+        ary = AvARRAY(mapav);
+        map_top = AvFILLp(mapav);
       } /* end - SvPOK / SvIOK / SvNOK / code ref */
     } /* end - map_top || AvARRAY */
   }
