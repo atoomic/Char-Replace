@@ -46,7 +46,7 @@ use Char::Replace;
     like dies { Char::Replace::replace_inplace( $s, \@map ) },
         qr/^replace_inplace: map entry for byte 97 is tied or magical/, "replace_inplace croaks";
     like dies { Char::Replace::compile_map( \@map ) },
-        qr/^compile_map: map contains entries not eligible/, "compile_map croaks";
+        qr/^compile_map: map contains entries not eligible for compilation .*tied entries/, "compile_map croaks, naming tied entries";
     my $t = "bcd";
     is Char::Replace::replace_inplace( $t, \@map ), 1, "a tied entry no byte hits is left alone";
     is $t, "Bcd", "other entries applied";
