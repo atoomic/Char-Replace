@@ -949,19 +949,25 @@ PPCODE:
   strings = (AV *)SvRV(strings_ref);
   num_strings = av_len(strings) + 1;
 
+  /* a FETCH may drop the caller's last reference to the array */
+  sv_2mortal( SvREFCNT_inc_simple_NN( (SV *)strings ) );
+
   EXTEND(SP, num_strings);
 
   for ( i = 0; i < num_strings; ++i ) {
-    SV **elem = av_fetch(strings, i, 0);
-
+    SV **svp = av_fetch(strings, i, 0);
+    SV *elem = svp ? *svp : NULL;
     SV *result = &PL_sv_undef;
 
     /* magic or callbacks may run Perl code: keep SP out of their way */
     PUTBACK;
-    if ( elem )
-      SvGETMAGIC(*elem);
-    if ( elem && SvOK(*elem) && !SvROK(*elem) )
-      result = sv_2mortal( _trim_sv( aTHX_ *elem, trim_set ) );
+    if ( elem ) {
+      /* FETCH may free the element or move AvARRAY */
+      sv_2mortal( SvREFCNT_inc_simple_NN( elem ) );
+      SvGETMAGIC(elem);
+    }
+    if ( elem && SvOK(elem) && !SvROK(elem) )
+      result = sv_2mortal( _trim_sv( aTHX_ elem, trim_set ) );
     SPAGAIN;
     PUSHs( result );
   }
@@ -1004,27 +1010,31 @@ PPCODE:
   EXTEND(SP, num_strings);
 
   for ( i = 0; i < num_strings; ++i ) {
-    SV **elem = av_fetch(strings, i, 0);
+    SV **svp = av_fetch(strings, i, 0);
+    SV *elem = svp ? *svp : NULL;
 
     IV count = 0;
 
     /* magic may run Perl code: keep SP out of its way */
     PUTBACK;
-    if ( elem )
-      SvGETMAGIC(*elem);
-    if ( !elem || !SvOK(*elem) || SvROK(*elem) ) {
+    if ( elem ) {
+      /* FETCH may free the element or move AvARRAY */
+      sv_2mortal( SvREFCNT_inc_simple_NN( elem ) );
+      SvGETMAGIC(elem);
+    }
+    if ( !elem || !SvOK(elem) || SvROK(elem) ) {
       count = 0;
     } else if ( fast_map_ptr ) {
       /* Fast path: use precomputed lookup table */
-      SvPV_force_nomg_nolen(*elem);
-      count = _apply_fast_map_inplace(aTHX_ fast_map_ptr, SvPVX(*elem),
-                                      SvCUR(*elem),
-                                      SvUTF8(*elem) ? 1 : 0);
+      SvPV_force_nomg_nolen(elem);
+      count = _apply_fast_map_inplace(aTHX_ fast_map_ptr, SvPVX(elem),
+                                      SvCUR(elem),
+                                      SvUTF8(elem) ? 1 : 0);
       if ( count )
-        SvSETMAGIC(*elem);
+        SvSETMAGIC(elem);
     } else {
       /* General path: delegate to _replace_inplace per element */
-      count = _replace_inplace( aTHX_ *elem, map );
+      count = _replace_inplace( aTHX_ elem, map );
     }
     SPAGAIN;
     PUSHs( sv_2mortal( newSViv(count) ) );
@@ -1068,26 +1078,30 @@ PPCODE:
   EXTEND(SP, num_strings);
 
   for ( i = 0; i < num_strings; ++i ) {
-    SV **elem = av_fetch(strings, i, 0);
+    SV **svp = av_fetch(strings, i, 0);
+    SV *elem = svp ? *svp : NULL;
 
     SV *result = &PL_sv_undef;
 
     /* callbacks may run Perl code and grow the stack: keep SP out of their way */
     PUTBACK;
-    if ( elem )
-      SvGETMAGIC(*elem);
-    if ( !elem || !SvOK(*elem) || SvROK(*elem) ) {
+    if ( elem ) {
+      /* FETCH may free the element or move AvARRAY */
+      sv_2mortal( SvREFCNT_inc_simple_NN( elem ) );
+      SvGETMAGIC(elem);
+    }
+    if ( !elem || !SvOK(elem) || SvROK(elem) ) {
       result = &PL_sv_undef;
     } else if ( fast_map_ptr ) {
       /* Fast path: use precomputed lookup table via shared helper */
       STRLEN len;
-      char *src = SvPV_nomg(*elem, len);
-      int is_utf8 = SvUTF8(*elem) ? 1 : 0;
+      char *src = SvPV_nomg(elem, len);
+      int is_utf8 = SvUTF8(elem) ? 1 : 0;
       result = sv_2mortal(
-        _apply_fast_map(aTHX_ src, len, fast_map_ptr, is_utf8, *elem) );
+        _apply_fast_map(aTHX_ src, len, fast_map_ptr, is_utf8, elem) );
     } else {
       /* General path: delegate to _replace_str per element */
-      result = sv_2mortal( _replace_str( aTHX_ *elem, map ) );
+      result = sv_2mortal( _replace_str( aTHX_ elem, map ) );
     }
     SPAGAIN;
     PUSHs( result );
