@@ -96,7 +96,10 @@ replacement maps.
 =back
 
 B<UTF-8 safe:> multi-byte sequences (bytes E<gt>= 0x80) are copied through
-unchanged; the map is applied to ASCII bytes only.
+unchanged; the map is applied to ASCII bytes only. Replacements are inserted
+as characters: a byte replacement E<gt>= 0x80 (string, integer or callback
+result) written into a UTF-8 string is upgraded, and a replacement holding
+non-ASCII characters turns a byte-string result into a UTF-8 string.
 
 B<Taint safe:> the taint flag is propagated from input to output.
 
@@ -238,7 +241,8 @@ Use C<replace()> when you need expansion, deletion, or dynamic callbacks.
     # $str is now "AbcAbc", $n is 2
 
 UTF-8 safety applies: multi-byte sequences are skipped, only ASCII bytes
-are eligible for replacement.
+are eligible for replacement. A replacement byte E<gt>= 0x80 cannot be written in
+place into a UTF-8 string: that croaks.
 
 =head2 @counts = replace_inplace_list( \@strings, $MAP )
 

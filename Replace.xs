@@ -115,16 +115,59 @@ static inline char *ensure_buffer_space(pTHX_ SV *sv, STRLEN *str_size, STRLEN n
 }
 
 /*
- * copy_replacement: copy replacement string into buffer, handling multi-char replacements.
- * Returns the new buffer position.
+ * has_high_byte: whether any of the n bytes at s is >= 0x80.
  */
-static inline STRLEN copy_replacement(char *str, STRLEN ix, const char *replace, STRLEN slen) {
-  STRLEN j;
-  for (j = 0; j < slen - 1; ++j) {
-    str[ix++] = replace[j];
+static inline int has_high_byte(const char *s, STRLEN n) {
+  STRLEN k;
+  for ( k = 0; k < n; ++k )
+    if ( (unsigned char) s[k] >= 0x80 )
+      return 1;
+  return 0;
+}
+
+/*
+ * put_bytes: write s[0..n) at str[ix] (n >= 1), each byte >= 0x80 as two
+ * UTF-8 bytes when upgrade is set; grows the buffer (room for a NUL after).
+ * Returns the index of the last byte written.
+ */
+static STRLEN put_bytes(pTHX_ SV *reply, char **str, STRLEN *str_size, STRLEN ix,
+                        const char *s, STRLEN n, int upgrade) {
+  STRLEN k, out = n;
+  if ( upgrade ) {
+    for ( k = 0; k < n; ++k )
+      if ( (unsigned char) s[k] >= 0x80 )
+        ++out;
   }
-  str[ix] = replace[j];
-  return ix;
+  *str = ensure_buffer_space(aTHX_ reply, str_size, ix + out);
+  for ( k = 0; k < n; ++k ) {
+    unsigned char b = (unsigned char) s[k];
+    if ( upgrade && b >= 0x80 ) {
+      (*str)[ix++] = (char) (0xC0 | (b >> 6));
+      (*str)[ix++] = (char) (0x80 | (b & 0x3F));
+    } else {
+      (*str)[ix++] = (char) b;
+    }
+  }
+  return ix - 1;
+}
+
+/*
+ * put_pv: write a replacement string at str[ix] like put_bytes.  A UTF-8
+ * replacement with non-ASCII bytes first switches a byte output to UTF-8
+ * (*out_utf8 = 1); a byte replacement into a UTF-8 output is upgraded.
+ */
+static STRLEN put_pv(pTHX_ SV *reply, char **str, STRLEN *str_size, STRLEN ix,
+                     const char *s, STRLEN n, int s_utf8, int *out_utf8) {
+  if ( s_utf8 && !*out_utf8 && has_high_byte(s, n) ) {
+    (*str)[ix] = '\0';
+    SvCUR_set(reply, ix);
+    sv_utf8_upgrade(reply);
+    *str = SvPVX(reply);
+    *str_size = SvLEN(reply);
+    ix = SvCUR(reply);
+    *out_utf8 = 1;
+  }
+  return put_bytes(aTHX_ reply, str, str_size, ix, s, n, *out_utf8 && !s_utf8);
 }
 
 /*
@@ -284,6 +327,7 @@ static SV *_apply_fast_map(pTHX_ const char *src, STRLEN len,
   SV *reply;
   char *str;
   STRLEN i;
+  STRLEN out_len = len;
 
   reply = newSV( len + 1 );
   SvPOK_on(reply);
@@ -292,6 +336,31 @@ static SV *_apply_fast_map(pTHX_ const char *src, STRLEN len,
   if ( !is_utf8 ) {
     for ( i = 0; i < len; ++i )
       str[i] = fast_map[(unsigned char) src[i]];
+  } else if ( has_high_byte(fast_map, 0x80) ) {
+    /* an ASCII byte mapped to a byte >= 0x80 becomes two UTF-8 bytes */
+    if ( len > ((STRLEN)-1 - 1) / 2 )
+      croak_memory_wrap();
+    SvGROW(reply, 2 * len + 1);
+    str = SvPVX(reply);
+    out_len = 0;
+    for ( i = 0; i < len; ++i ) {
+      unsigned char c = (unsigned char) src[i];
+      if ( c >= 0x80 ) {
+        STRLEN k, seq_len = UTF8_SEQ_LEN(c);
+        if ( i + seq_len > len ) seq_len = len - i;
+        for ( k = 0; k < seq_len; ++k )
+          str[out_len++] = src[i + k];
+        i += seq_len - 1;
+      } else {
+        unsigned char b = (unsigned char) fast_map[c];
+        if ( b >= 0x80 ) {
+          str[out_len++] = (char) (0xC0 | (b >> 6));
+          str[out_len++] = (char) (0x80 | (b & 0x3F));
+        } else {
+          str[out_len++] = (char) b;
+        }
+      }
+    }
   } else {
     /* 1:1 map preserves length — copy first, then patch ASCII bytes only */
     memcpy(str, src, len);
@@ -306,8 +375,8 @@ static SV *_apply_fast_map(pTHX_ const char *src, STRLEN len,
       }
     }
   }
-  str[len] = '\0';
-  SvCUR_set(reply, len);
+  str[out_len] = '\0';
+  SvCUR_set(reply, out_len);
 
   if ( SvUTF8(orig) )
     SvUTF8_on(reply);
@@ -319,10 +388,25 @@ static SV *_apply_fast_map(pTHX_ const char *src, STRLEN len,
  * _apply_fast_map_inplace: apply a precomputed 256-byte lookup table
  * in-place.  Returns the number of bytes changed.
  */
-static IV _apply_fast_map_inplace(const char *fast_map, char *str,
+static IV _apply_fast_map_inplace(pTHX_ const char *fast_map, char *str,
                                   STRLEN len, int is_utf8) {
   STRLEN i;
   IV count = 0;
+
+  /* a byte >= 0x80 cannot be written in place into a UTF-8 string:
+   * croak before changing anything if an ASCII byte maps to one */
+  if ( is_utf8 && has_high_byte(fast_map, 0x80) ) {
+    for ( i = 0; i < len; ++i ) {
+      unsigned char c = (unsigned char) str[i];
+      if ( c >= 0x80 ) {
+        STRLEN seq_len = UTF8_SEQ_LEN(c);
+        if ( i + seq_len > len ) seq_len = len - i;
+        i += seq_len - 1;
+      } else if ( (unsigned char) fast_map[c] >= 0x80 )
+        croak("replace_inplace: map writes a byte >= 0x80 into a UTF-8 string"
+              " (use replace() instead)");
+    }
+  }
 
   if ( !is_utf8 ) {
     for ( i = 0; i < len; ++i ) {
@@ -376,6 +460,7 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
   int           is_utf8;                    /* whether the input string is UTF-8 */
   int           is_tainted;                 /* whether the input string is tainted */
   int           own_src = 0;                /* ptr reads from a private copy */
+  int           out_utf8;                   /* whether the output is UTF-8 */
 
   /* Compiled map: precomputed 256-byte lookup table — skip _build_fast_map */
   {
@@ -404,6 +489,7 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
   map_top = AvFILLp(mapav);
   is_utf8 = SvUTF8(sv) ? 1 : 0;
   is_tainted = SvTAINTED(sv) ? 1 : 0;
+  out_utf8 = is_utf8;
 
   /*
    * Fast path: when every map entry is a 1:1 byte replacement (single-char
@@ -450,25 +536,18 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
       /* clamp to remaining bytes to avoid overread on malformed input */
       if ( i + seq_len > len ) seq_len = len - i;
 
-      /* room for the sequence plus the trailing NUL */
-      str = ensure_buffer_space(aTHX_ reply, &str_size, ix_newstr + seq_len);
-
       /* copy the entire multi-byte sequence */
-      str[ix_newstr] = (char) c;
-      {
-        STRLEN k;
-        for ( k = 1; k < seq_len; ++k ) {
-          ++i; ++ptr; ++ix_newstr;
-          str[ix_newstr] = *ptr;
-        }
-      }
+      ix_newstr = put_bytes(aTHX_ reply, &str, &str_size, ix_newstr, ptr, seq_len, 0);
+      i += seq_len - 1;
+      ptr += seq_len - 1;
       continue;
     }
 
-    str[ix_newstr] = (char) c; /* default always performed... */
+    /* default: the original byte (a character once the output is UTF-8) */
     if ( ix > map_top
       || !ary[ix]
       ) {
+      ix_newstr = put_bytes(aTHX_ reply, &str, &str_size, ix_newstr, (char *) &c, 1, out_utf8);
       continue;
     } else {
       SV *entry = ary[ix];
@@ -494,16 +573,15 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
         if ( slen == 0  ) {
           --ix_newstr;
         } else {
-          str = ensure_buffer_space(aTHX_ reply, &str_size, ix_newstr + slen + 1);
-          ix_newstr = copy_replacement(str, ix_newstr, replace, slen);
+          ix_newstr = put_pv(aTHX_ reply, &str, &str_size, ix_newstr,
+                             replace, slen, SvUTF8(entry) ? 1 : 0, &out_utf8);
         }
       } else if ( SvIOK( entry ) || SvNOK( entry ) ) {
         /* IV/NV support: treat the integer value as an ordinal (chr) */
         IV val = SvIV( entry );
-        if ( val >= 0 && val <= 255 ) {
-          str[ix_newstr] = (char) val;
-        }
-        /* out-of-range values: keep original character (already written) */
+        char b = ( val >= 0 && val <= 255 ) ? (char) val : (char) c;
+        /* out-of-range values: keep original character */
+        ix_newstr = put_bytes(aTHX_ reply, &str, &str_size, ix_newstr, &b, 1, out_utf8);
       } else if ( IS_CODEREF( entry ) ) {
         /* Code ref: call the sub with the character as argument */
         dSP;
@@ -548,21 +626,21 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
           croak_sv( ERRSV );
         }
 
-        if ( count == 1 ) {
-          result = POPs;
-          if ( SvOK( result ) ) {
-            STRLEN slen;
-            char *replace = SvPV( result, slen );
-            /* SvPV guaranteed non-NULL for valid SV; SvOK check above ensures valid SV */
+        result = count == 1 ? POPs : &PL_sv_undef;
+        if ( SvOK( result ) ) {
+          STRLEN slen;
+          char *replace = SvPV( result, slen );
+          /* SvPV guaranteed non-NULL for valid SV; SvOK check above ensures valid SV */
 
-            if ( slen == 0 ) {
-              --ix_newstr;
-            } else {
-              str = ensure_buffer_space(aTHX_ reply, &str_size, ix_newstr + slen + 1);
-              ix_newstr = copy_replacement(str, ix_newstr, replace, slen);
-            }
+          if ( slen == 0 ) {
+            --ix_newstr;
+          } else {
+            ix_newstr = put_pv(aTHX_ reply, &str, &str_size, ix_newstr,
+                               replace, slen, SvUTF8(result) ? 1 : 0, &out_utf8);
           }
-          /* undef result: keep original (already written) */
+        } else {
+          /* undef result: keep original */
+          ix_newstr = put_bytes(aTHX_ reply, &str, &str_size, ix_newstr, (char *) &c, 1, out_utf8);
         }
 
         PUTBACK;
@@ -572,6 +650,9 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
         /* the callback may have resized or emptied the map */
         ary = AvARRAY(mapav);
         map_top = AvFILLp(mapav);
+      } else {
+        /* undef or other entry: keep original */
+        ix_newstr = put_bytes(aTHX_ reply, &str, &str_size, ix_newstr, (char *) &c, 1, out_utf8);
       } /* end - SvPOK / SvIOK / SvNOK / code ref */
 
       if ( scoped ) {
@@ -583,7 +664,7 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
 
   str[ix_newstr] = '\0';
   SvCUR_set(reply, ix_newstr);
-  if ( is_utf8 )
+  if ( out_utf8 )
     SvUTF8_on(reply);
   if ( is_tainted )
     SvTAINTED_on(reply);
@@ -620,7 +701,7 @@ IV _replace_inplace( pTHX_ SV *sv, SV *map ) {
       str = SvPVX(sv);
       len = SvCUR(sv);
       is_utf8 = SvUTF8(sv) ? 1 : 0;
-      count = _apply_fast_map_inplace(compiled, str, len, is_utf8);
+      count = _apply_fast_map_inplace(aTHX_ compiled, str, len, is_utf8);
       if ( count )
         SvSETMAGIC(sv);
       return count;
@@ -650,7 +731,7 @@ IV _replace_inplace( pTHX_ SV *sv, SV *map ) {
     char fast_map[256];
 
     if ( _build_fast_map( aTHX_ fast_map, ary, map_top ) ) {
-      count = _apply_fast_map_inplace(fast_map, str, len, is_utf8);
+      count = _apply_fast_map_inplace(aTHX_ fast_map, str, len, is_utf8);
       if ( count )
         SvSETMAGIC(sv);
       return count;
@@ -683,6 +764,9 @@ IV _replace_inplace( pTHX_ SV *sv, SV *map ) {
         STRLEN slen;
         char *replace = SvPV( entry, slen );
         if ( slen == 1 ) {
+          if ( is_utf8 && (unsigned char) replace[0] >= 0x80 )
+            croak("replace_inplace: map writes a byte >= 0x80 into a UTF-8 string"
+                  " (use replace() instead)");
           if ( str[i] != replace[0] ) {
             str[i] = replace[0];
             ++count;
@@ -694,6 +778,9 @@ IV _replace_inplace( pTHX_ SV *sv, SV *map ) {
       } else if ( SvIOK( entry ) || SvNOK( entry ) ) {
         IV val = SvIV( entry );
         if ( val >= 0 && val <= 255 ) {
+          if ( is_utf8 && val >= 0x80 )
+            croak("replace_inplace: map writes a byte >= 0x80 into a UTF-8 string"
+                  " (use replace() instead)");
           if ( str[i] != (char) val ) {
             str[i] = (char) val;
             ++count;
@@ -930,7 +1017,7 @@ PPCODE:
     } else if ( fast_map_ptr ) {
       /* Fast path: use precomputed lookup table */
       SvPV_force_nomg_nolen(*elem);
-      count = _apply_fast_map_inplace(fast_map_ptr, SvPVX(*elem),
+      count = _apply_fast_map_inplace(aTHX_ fast_map_ptr, SvPVX(*elem),
                                       SvCUR(*elem),
                                       SvUTF8(*elem) ? 1 : 0);
       if ( count )
