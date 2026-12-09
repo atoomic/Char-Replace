@@ -339,6 +339,8 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
   SV          **ary;                        /* map array elements (C89: declared at top) */
   SSize_t       map_top;                    /* highest valid index in the map */
   int           is_utf8;                    /* whether the input string is UTF-8 */
+  int           is_tainted;                 /* whether the input string is tainted */
+  int           own_src = 0;                /* ptr reads from a private copy */
 
   /* Compiled map: precomputed 256-byte lookup table — skip _build_fast_map */
   {
@@ -367,6 +369,7 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
   ary = AvARRAY(mapav);
   map_top = AvFILL(mapav);
   is_utf8 = SvUTF8(sv) ? 1 : 0;
+  is_tainted = SvTAINTED(sv) ? 1 : 0;
 
   /*
    * Fast path: when every map entry is a 1:1 byte replacement (single-char
@@ -461,13 +464,19 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
         I32 count;
         char ch_buf[2];
 
+        /* the callback may change or free the input: read the rest from a copy */
+        if ( !own_src ) {
+          ptr = SvPVX( sv_2mortal( newSVpvn( ptr, len - i ) ) );
+          own_src = 1;
+        }
+
         ch_buf[0] = (char) c;
         ch_buf[1] = '\0';
         arg = newSVpvn( ch_buf, 1 );
         if ( is_utf8 )
           SvUTF8_on( arg );
         /* Propagate taint from source to callback argument */
-        if ( SvTAINTED(sv) )
+        if ( is_tainted )
           SvTAINTED_on( arg );
         sv_2mortal( arg );
 
@@ -519,9 +528,10 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
 
   str[ix_newstr] = '\0';
   SvCUR_set(reply, ix_newstr);
-  if ( SvUTF8(sv) )
+  if ( is_utf8 )
     SvUTF8_on(reply);
-  PROPAGATE_TAINT(sv, reply);
+  if ( is_tainted )
+    SvTAINTED_on(reply);
 
   return reply;
 }
