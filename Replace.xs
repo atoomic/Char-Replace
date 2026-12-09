@@ -938,9 +938,11 @@ CODE:
   if ( sv && SvOK(sv) && !SvROK(sv) ) {
      const char *trim_set = NULL;
      char trim_buf[256];
+     if ( items >= 2 )
+       SvGETMAGIC(ST(1));
      if ( items >= 2 && SvOK(ST(1)) && !SvROK(ST(1)) ) {
        STRLEN chars_len;
-       const char *chars = SvPV(ST(1), chars_len);
+       const char *chars = SvPV_nomg(ST(1), chars_len);
        _build_trim_set(chars, chars_len, trim_buf);
        trim_set = trim_buf;
      }
@@ -975,9 +977,11 @@ CODE:
   if ( sv && SvOK(sv) && !SvROK(sv) ) {
      const char *trim_set = NULL;
      char trim_buf[256];
+     if ( items >= 2 )
+       SvGETMAGIC(ST(1));
      if ( items >= 2 && SvOK(ST(1)) && !SvROK(ST(1)) ) {
        STRLEN chars_len;
-       const char *chars = SvPV(ST(1), chars_len);
+       const char *chars = SvPV_nomg(ST(1), chars_len);
        _build_trim_set(chars, chars_len, trim_buf);
        trim_set = trim_buf;
      }
@@ -1003,9 +1007,11 @@ PPCODE:
     croak("trim_list: first argument must be an array reference");
 
   /* Build trim set once from optional $chars argument */
+  if ( items >= 2 )
+    SvGETMAGIC(ST(1));
   if ( items >= 2 && SvOK(ST(1)) && !SvROK(ST(1)) ) {
     STRLEN chars_len;
-    const char *chars = SvPV(ST(1), chars_len);
+    const char *chars = SvPV_nomg(ST(1), chars_len);
     _build_trim_set(chars, chars_len, trim_buf);
     trim_set = trim_buf;
   }
