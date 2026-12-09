@@ -51,15 +51,18 @@ SV *_compile_map( pTHX_ SV *map );
 #define COMPILED_MAP_SIZE  256
 
 /*
- * _is_compiled_map: check if an SV is a Char::Replace::CompiledMap object.
- * Returns the raw fast_map pointer if so, NULL otherwise.
+ * _is_compiled_map: if map is a Char::Replace::CompiledMap object, copy its
+ * table into out (a FETCH on the input cannot free the copy) and return out.
+ * Returns NULL otherwise.
  */
-static inline char *_is_compiled_map(pTHX_ SV *map) {
+static inline char *_is_compiled_map(pTHX_ SV *map, char out[COMPILED_MAP_SIZE]) {
   if ( map && SvROK(map) && sv_isobject(map)
     && sv_derived_from(map, COMPILED_MAP_CLASS) ) {
     SV *inner = SvRV(map);
-    if ( SvPOK(inner) && SvCUR(inner) == COMPILED_MAP_SIZE )
-      return SvPVX(inner);
+    if ( SvPOK(inner) && SvCUR(inner) == COMPILED_MAP_SIZE ) {
+      Copy(SvPVX(inner), out, COMPILED_MAP_SIZE, char);
+      return out;
+    }
   }
   return NULL;
 }
@@ -369,7 +372,8 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
 
   /* Compiled map: precomputed 256-byte lookup table — skip _build_fast_map */
   {
-    char *compiled = _is_compiled_map(aTHX_ map);
+    char compiled_buf[COMPILED_MAP_SIZE];
+    char *compiled = _is_compiled_map(aTHX_ map, compiled_buf);
     if ( compiled ) {
       src = SvPV(sv, len);
       is_utf8 = SvUTF8(sv) ? 1 : 0;
@@ -608,7 +612,8 @@ IV _replace_inplace( pTHX_ SV *sv, SV *map ) {
 
   /* Compiled map: precomputed 256-byte lookup table */
   {
-    char *compiled = _is_compiled_map(aTHX_ map);
+    char compiled_buf[COMPILED_MAP_SIZE];
+    char *compiled = _is_compiled_map(aTHX_ map, compiled_buf);
     if ( compiled ) {
       SvPV_force_nolen(sv);
       str = SvPVX(sv);
@@ -888,11 +893,7 @@ PPCODE:
     sv_2mortal( SvREFCNT_inc_simple_NN( map ) );
 
   /* Check for compiled map first (precomputed 256-byte lookup) */
-  {
-    char *compiled = _is_compiled_map(aTHX_ map);
-    if ( compiled )
-      fast_map_ptr = compiled;
-  }
+  fast_map_ptr = _is_compiled_map(aTHX_ map, fast_map);
 
   /* Build fast map from array if not already compiled */
   if ( !fast_map_ptr ) {
@@ -954,11 +955,7 @@ PPCODE:
     sv_2mortal( SvREFCNT_inc_simple_NN( map ) );
 
   /* Check for compiled map first (precomputed 256-byte lookup) */
-  {
-    char *compiled = _is_compiled_map(aTHX_ map);
-    if ( compiled )
-      fast_map_ptr = compiled;
-  }
+  fast_map_ptr = _is_compiled_map(aTHX_ map, fast_map);
 
   /* Build fast map from array if not already compiled */
   if ( !fast_map_ptr ) {
