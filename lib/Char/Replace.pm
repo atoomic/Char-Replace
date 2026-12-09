@@ -205,8 +205,8 @@ performance win when applying the same map to many strings in a loop.
 
 B<Restrictions:> The map must be eligible for the fast path — every entry
 must be a single-character PV, an IV in 0–255, or undef (identity).
-Maps containing coderefs, multi-character strings, or empty strings
-(deletion) will cause a croak. Use C<replace()> with a regular map
+Maps containing coderefs, multi-character strings, empty strings
+(deletion), or tied entries will cause a croak. Use C<replace()> with a regular map
 for those cases.
 
 =head2 $count = replace_inplace( $string, $MAP )
