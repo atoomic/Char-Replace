@@ -94,12 +94,19 @@ static void _build_trim_set( const char *chars, STRLEN chars_len, char trim_set[
 }
 
 /*
- * ensure_buffer_space: grow the buffer if needed to accommodate additional bytes.
+ * ensure_buffer_space: grow the buffer so that index `needed` is writable
+ * (doubling, or exactly needed + 1 once doubling would overflow).
  * Returns the updated string pointer (SvGROW may relocate).
  */
 static inline char *ensure_buffer_space(pTHX_ SV *sv, STRLEN *str_size, STRLEN needed) {
   if (*str_size <= needed) {
+    if (needed + 1 == 0)
+      croak_memory_wrap();
     while (*str_size <= needed) {
+      if (*str_size > ((STRLEN)-1) / 2) {
+        *str_size = needed + 1;
+        break;
+      }
       *str_size *= 2;
     }
     SvGROW(sv, *str_size);
@@ -443,13 +450,8 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
       /* clamp to remaining bytes to avoid overread on malformed input */
       if ( i + seq_len > len ) seq_len = len - i;
 
-      /* ensure buffer has room */
-      if ( str_size <= (ix_newstr + seq_len + 1) ) {
-        while ( str_size <= (ix_newstr + seq_len + 1) )
-          str_size *= 2;
-        SvGROW( reply, str_size );
-        str = SvPVX(reply);
-      }
+      /* room for the sequence plus the trailing NUL */
+      str = ensure_buffer_space(aTHX_ reply, &str_size, ix_newstr + seq_len);
 
       /* copy the entire multi-byte sequence */
       str[ix_newstr] = (char) c;
