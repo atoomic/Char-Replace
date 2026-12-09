@@ -47,6 +47,10 @@ IV _replace_inplace( pTHX_ SV *sv, SV *map );
 IV _trim_inplace( pTHX_ SV *sv, const char *trim_set );
 SV *_compile_map( pTHX_ SV *map );
 
+/* HOLD_ARG: the Perl stack holds no references, so take one for the call
+ * before any FETCH (on another argument) can free this one */
+#define HOLD_ARG(sv) sv_2mortal( SvREFCNT_inc_simple_NN( sv ) )
+
 #define COMPILED_MAP_CLASS "Char::Replace::CompiledMap"
 #define COMPILED_MAP_SIZE  256
 
@@ -919,8 +923,9 @@ replace(sv, map)
   SV *sv;
   SV *map;
 CODE:
-  if ( sv )
-    SvGETMAGIC(sv);
+  HOLD_ARG(sv);
+  HOLD_ARG(map);
+  SvGETMAGIC(sv);
   if ( sv && SvOK(sv) && !SvROK(sv) ) {
      RETVAL = _replace_str( aTHX_ sv, map );
   } else {
@@ -933,8 +938,10 @@ SV*
 trim(sv, ...)
   SV *sv;
 CODE:
-  if ( sv )
-    SvGETMAGIC(sv);
+  HOLD_ARG(sv);
+  if ( items >= 2 )
+    HOLD_ARG(ST(1));
+  SvGETMAGIC(sv);
   if ( sv && SvOK(sv) && !SvROK(sv) ) {
      const char *trim_set = NULL;
      char trim_buf[256];
@@ -958,8 +965,9 @@ replace_inplace(sv, map)
   SV *sv;
   SV *map;
 CODE:
-  if ( sv )
-    SvGETMAGIC(sv);
+  HOLD_ARG(sv);
+  HOLD_ARG(map);
+  SvGETMAGIC(sv);
   if ( sv && SvOK(sv) && !SvROK(sv) ) {
      RETVAL = _replace_inplace( aTHX_ sv, map );
   } else {
@@ -972,8 +980,10 @@ IV
 trim_inplace(sv, ...)
   SV *sv;
 CODE:
-  if ( sv )
-    SvGETMAGIC(sv);
+  HOLD_ARG(sv);
+  if ( items >= 2 )
+    HOLD_ARG(ST(1));
+  SvGETMAGIC(sv);
   if ( sv && SvOK(sv) && !SvROK(sv) ) {
      const char *trim_set = NULL;
      char trim_buf[256];
@@ -1006,6 +1016,10 @@ PPCODE:
        || SvTYPE(SvRV(strings_ref)) != SVt_PVAV )
     croak("trim_list: first argument must be an array reference");
 
+  /* a FETCH ($chars or an element) may drop the caller's last reference */
+  strings = (AV *)SvRV(strings_ref);
+  HOLD_ARG( (SV *)strings );
+
   /* Build trim set once from optional $chars argument */
   if ( items >= 2 )
     SvGETMAGIC(ST(1));
@@ -1016,11 +1030,7 @@ PPCODE:
     trim_set = trim_buf;
   }
 
-  strings = (AV *)SvRV(strings_ref);
   num_strings = av_len(strings) + 1;
-
-  /* a FETCH may drop the caller's last reference to the array */
-  sv_2mortal( SvREFCNT_inc_simple_NN( (SV *)strings ) );
 
   EXTEND(SP, num_strings);
 
@@ -1058,13 +1068,11 @@ PPCODE:
        || SvTYPE(SvRV(strings_ref)) != SVt_PVAV )
     croak("replace_inplace_list: first argument must be an array reference");
 
+  /* FETCHSIZE or callbacks may drop the caller's last reference to either */
   strings = (AV *)SvRV(strings_ref);
+  HOLD_ARG( (SV *)strings );
+  HOLD_ARG(map);
   num_strings = av_len(strings) + 1;
-
-  /* callbacks may drop the caller's last reference to either array */
-  sv_2mortal( SvREFCNT_inc_simple_NN( (SV *)strings ) );
-  if ( map )
-    sv_2mortal( SvREFCNT_inc_simple_NN( map ) );
 
   /* Check for compiled map first (precomputed 256-byte lookup) */
   fast_map_ptr = _is_compiled_map(aTHX_ map, fast_map);
@@ -1126,13 +1134,11 @@ PPCODE:
        || SvTYPE(SvRV(strings_ref)) != SVt_PVAV )
     croak("replace_list: first argument must be an array reference");
 
+  /* FETCHSIZE or callbacks may drop the caller's last reference to either */
   strings = (AV *)SvRV(strings_ref);
+  HOLD_ARG( (SV *)strings );
+  HOLD_ARG(map);
   num_strings = av_len(strings) + 1;
-
-  /* callbacks may drop the caller's last reference to either array */
-  sv_2mortal( SvREFCNT_inc_simple_NN( (SV *)strings ) );
-  if ( map )
-    sv_2mortal( SvREFCNT_inc_simple_NN( map ) );
 
   /* Check for compiled map first (precomputed 256-byte lookup) */
   fast_map_ptr = _is_compiled_map(aTHX_ map, fast_map);
