@@ -226,7 +226,8 @@ replacements only:
 
 =back
 
-Multi-character strings, empty strings (deletion), and code refs will cause a croak.
+Multi-character strings, empty strings (deletion), code refs and tied map
+entries will cause a croak.
 Use C<replace()> when you need expansion, deletion, or dynamic callbacks.
 
     my $map = Char::Replace::identity_map();

@@ -181,7 +181,8 @@ replacements only:
 - an integer (IV) in range 0–255
 - undef — keeps the original character unchanged
 
-Multi-character strings, empty strings (deletion), and code refs will cause a croak.
+Multi-character strings, empty strings (deletion), code refs and tied map
+entries will cause a croak.
 Use `replace()` when you need expansion, deletion, or dynamic callbacks.
 
 ```perl

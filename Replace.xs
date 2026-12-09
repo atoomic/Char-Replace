@@ -138,6 +138,9 @@ static int _build_fast_map( pTHX_ char fast_map[256], SV **ary, SSize_t map_top 
     if ( !ary[ix] )
       continue;
     entry = ary[ix];
+    /* tied/magical entry: reading it runs Perl code */
+    if ( SvGMAGICAL( entry ) )
+      return 0;
     if ( SvPOK( entry ) ) {
       STRLEN slen;
       char *pv = SvPV( entry, slen );
@@ -340,6 +343,14 @@ static IV _apply_fast_map_inplace(const char *fast_map, char *str,
   return count;
 }
 
+/*
+ * _private_copy: return a mortal copy of n bytes at ptr, for reading input
+ * that Perl code (a callback, a FETCH) may change or free.
+ */
+static char *_private_copy(pTHX_ const char *ptr, STRLEN n) {
+  return SvPVX( sv_2mortal( newSVpvn( ptr, n ) ) );
+}
+
 SV *_replace_str( pTHX_ SV *sv, SV *map ) {
   STRLEN len;
   char *src;
@@ -454,12 +465,27 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
       continue;
     } else {
       SV *entry = ary[ix];
+      int scoped = 0;
+
+      /* tied/magical entry: FETCH may change the input or the map */
+      if ( SvGMAGICAL( entry ) ) {
+        if ( !own_src ) {
+          ptr = _private_copy(aTHX_ ptr, len - i);
+          own_src = 1;
+        }
+        ENTER;
+        SAVETMPS;
+        scoped = 1;
+        entry = sv_mortalcopy( entry );
+        ary = AvARRAY(mapav);
+        map_top = AvFILLp(mapav);
+      }
+
       if ( SvPOK( entry ) ) {
         STRLEN slen;
         char *replace = SvPV( entry, slen ); /* length of the string used for replacement */
         if ( slen == 0  ) {
           --ix_newstr;
-          continue;
         } else {
           str = ensure_buffer_space(aTHX_ reply, &str_size, ix_newstr + slen + 1);
           ix_newstr = copy_replacement(str, ix_newstr, replace, slen);
@@ -481,7 +507,7 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
 
         /* the callback may change or free the input: read the rest from a copy */
         if ( !own_src ) {
-          ptr = SvPVX( sv_2mortal( newSVpvn( ptr, len - i ) ) );
+          ptr = _private_copy(aTHX_ ptr, len - i);
           own_src = 1;
         }
 
@@ -542,6 +568,11 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
         ary = AvARRAY(mapav);
         map_top = AvFILLp(mapav);
       } /* end - SvPOK / SvIOK / SvNOK / code ref */
+
+      if ( scoped ) {
+        FREETMPS;
+        LEAVE;
+      }
     } /* end - map_top || AvARRAY */
   }
 
@@ -638,6 +669,10 @@ IV _replace_inplace( pTHX_ SV *sv, SV *map ) {
 
     {
       SV *entry = ary[ix];
+      if ( SvGMAGICAL( entry ) ) {
+        croak("replace_inplace: map entry for byte %d is tied or magical"
+              " (not supported for in-place replacement; use replace() instead)", ix);
+      }
       if ( SvPOK( entry ) ) {
         STRLEN slen;
         char *replace = SvPV( entry, slen );
