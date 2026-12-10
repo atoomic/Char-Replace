@@ -2,6 +2,8 @@ Revision history for Char-Replace
 
 {{$NEXT}}
 
+0.008     2026-12-09 19:08:20-07:00 America/Denver
+
 - Security: fix memory safety issues in replace(), replace_inplace() and
   the new list functions (replace_list, replace_inplace_list, trim_list);
   replace() in every release from 0.001 to 0.007 and replace_inplace() in
