@@ -121,4 +121,48 @@ my @shapes = ( [ 16, 1000 ], [ 17, 1000 ], [ 100, 1000 ], [ 100, 5000 ], [ 1000,
     is $bad, 0, "integer entries: no result exceeds its buffer or differs from the expected string";
 }
 
+{
+    note "sweep: byte entries with bytes >= 0x80 written into a UTF-8 output";
+    my $bad = 0;
+    for my $pre ( 0 .. 70 ) {
+        for my $k ( 1 .. 40 ) {
+            my $hb = "\x{fe}" x $k;
+            utf8::downgrade($hb);
+            my %rep = (
+                u      => "\x{263a}",       # turns a byte output into UTF-8
+                h      => $hb,              # byte entry, every byte >= 0x80
+                i      => chr( 0x41 + $k ),
+                j      => chr( 0xC0 + $k ),
+                "\xe9" => "\x{e8}\x{e7}",   # high input byte, byte input only
+            );
+            my @m;
+            $m[ ord 'u' ]  = $rep{u};
+            $m[ ord 'h' ]  = $hb;
+            $m[ ord 'i' ]  = 0x41 + $k;
+            $m[ ord 'j' ]  = 0xC0 + $k;
+            $m[0xE9]       = $rep{"\xe9"};
+            my $reps = 1 + $k % 5;
+            my @inputs = (
+                'u' . ( 'x' x $pre ) . ( "h\x{e9}ij" x $reps ),
+                ( 'x' x $pre ) . 'u' . ( 'hij' x $reps ) . "\x{e9}",
+                "\x{263a}" . ( 'x' x $pre ) . ( 'hij' x $reps ),
+            );
+            utf8::downgrade( $inputs[$_] ) for 0, 1;
+            for my $in (@inputs) {
+                my $isu  = utf8::is_utf8($in);
+                my $want = join '', map {
+                    ( $isu && ord($_) >= 0x80 ) ? $_ : exists $rep{$_} ? $rep{$_} : $_
+                } split //, $in;
+                my $got = Char::Replace::replace( $in, \@m );
+                my $pv  = B::svref_2object( \$got );
+                $bad++
+                  if $got ne $want
+                  || $pv->CUR >= $pv->LEN
+                  || ( utf8::is_utf8($got) && !utf8::valid($got) );
+            }
+        }
+    }
+    is $bad, 0, "high-byte entries into UTF-8: no result exceeds its buffer or differs from the expected string";
+}
+
 done_testing;
