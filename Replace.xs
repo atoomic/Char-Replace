@@ -674,7 +674,8 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
         ENTER;
         SAVETMPS;
         scoped = 1;
-        entry = sv_mortalcopy( entry );
+        /* hold the entry: its FETCH may free it (Perl < 5.18 does not) */
+        entry = sv_mortalcopy( sv_2mortal( SvREFCNT_inc_simple_NN( entry ) ) );
         /* before Perl 5.18 a copy of a magical value carries only private flags */
         if ( SvPOKp(entry) && !SvPOK(entry) ) SvPOK_on(entry);
         if ( SvIOKp(entry) && !SvIOK(entry) ) SvIOK_on(entry);
