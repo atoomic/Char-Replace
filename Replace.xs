@@ -675,6 +675,10 @@ SV *_replace_str( pTHX_ SV *sv, SV *map ) {
         SAVETMPS;
         scoped = 1;
         entry = sv_mortalcopy( entry );
+        /* before Perl 5.18 a copy of a magical value carries only private flags */
+        if ( SvPOKp(entry) && !SvPOK(entry) ) SvPOK_on(entry);
+        if ( SvIOKp(entry) && !SvIOK(entry) ) SvIOK_on(entry);
+        if ( SvNOKp(entry) && !SvNOK(entry) ) SvNOK_on(entry);
         ary = AvARRAY(mapav);
         map_top = AvFILLp(mapav);
       }
