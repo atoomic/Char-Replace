@@ -47,12 +47,12 @@ IV _replace_inplace( pTHX_ SV *sv, SV *map );
 IV _trim_inplace( pTHX_ SV *sv, const char *trim_set );
 SV *_compile_map( pTHX_ SV *map );
 
-/* HOLD_ARG: the Perl stack holds no references, so take one for the call
- * before any FETCH (on another argument) can free this one */
 #ifndef UNLIKELY
 #define UNLIKELY(cond) (cond)
 #endif
 
+/* HOLD_ARG: the Perl stack holds no references, so take one for the call
+ * before any FETCH (on another argument) can free this one */
 #define HOLD_ARG(sv) sv_2mortal( SvREFCNT_inc_simple_NN( sv ) )
 
 #define COMPILED_MAP_CLASS "Char::Replace::CompiledMap"
