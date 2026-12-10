@@ -30,8 +30,8 @@ our ( $STR, @MAP );
     the map should be read as replace the characters X
     by the string stored at $MAP[ ord('X') ]
   
- Note: the value stored $MAP[ ord('X') ] can be a single char (string length=1) or a string
- at this time any other value is not handled: IVs, NVs, ...
+ Note: the value stored $MAP[ ord('X') ] can be a single char, a string,
+ an integer (IV, treated as ordinal), a code ref (callback), or undef (identity)
 
 =cut
 
@@ -69,19 +69,50 @@ is Char::Replace::replace( q[abcd], \@MAP ), q[AAbc5], "a -> AA ; d -> 5";
     is $removed, 5, "5 whitespace bytes removed";
 }
 
+{ # trim with custom characters
+    is Char::Replace::trim( "xxhelloxx", "x" ), "hello", "trim custom chars";
+    is Char::Replace::trim( "..a.b.c..", "." ), "a.b.c", "trim dots";
+    is Char::Replace::trim( "00123400", "0" ),  "1234",  "trim zeros";
+
+    my $csv = ",,value,,";
+    Char::Replace::trim_inplace( $csv, "," );
+    is $csv, "value", "trim_inplace custom chars";
+}
+
 done_testing;
 ```
 
 # DESCRIPTION
 
-Char::Replace
+Char::Replace provides XS-accelerated character-level string operations as
+an alternative to Perl's `tr///` and `s///` operators. All core functions
+are implemented in C for maximum performance.
 
-XS helpers to perform some basic character replacement on strings.
+For simple 1:1 character maps, `replace()` uses a precomputed 256-byte
+lookup table (fast path) that avoids per-character type dispatch entirely,
+making it roughly 2x faster than `tr///`. When map entries include
+multi-character expansions, deletions, or code ref callbacks, it falls back
+to a general path that handles all cases.
 
-- replace: replace (transliterate) one or more ASCII characters
-- replace\_inplace: fast in-place 1:1 character replacement (no allocation)
-- trim: remove leading and trailing spaces of a string
-- trim\_inplace: in-place whitespace trimming (no allocation)
+- **replace** — transliterate one or more ASCII characters. Supports
+single-char, multi-char expansion, deletion (empty string), integer
+ordinals (IV), and code ref callbacks.
+- **replace\_inplace** — fast in-place 1:1 byte replacement with no
+allocation. Up to 3.5x faster than `replace()` for long strings when only
+single-byte substitutions are needed.
+- **replace\_list** — batch replacement across an array of strings (map
+built once).
+- **trim** / **trim\_inplace** — strip leading and trailing whitespace.
+- **identity\_map** / **build\_map** — convenient helpers for constructing
+replacement maps.
+
+**UTF-8 safe:** multi-byte sequences (bytes >= 0x80) are copied through
+unchanged; the map is applied to ASCII bytes only. Replacements are inserted
+as characters: a byte replacement >= 0x80 (string, integer or callback
+result) written into a UTF-8 string is upgraded, and a replacement holding
+non-ASCII characters turns a byte-string result into a UTF-8 string.
+
+**Taint safe:** the taint flag is propagated from input to output.
 
 # Available functions
 
@@ -145,7 +176,7 @@ my $map = Char::Replace::identity_map();
 $map->[ ord('a') ] = q[XYZ]; # replace 'a' by 'XYZ'
 
 # replaces all 'a' by 'XYZ'
-Char::Replace::replace( "abcdabcd" ) eq "XYZbcdXYZbcd" or die;
+Char::Replace::replace( "abcdabcd", $map ) eq "XYZbcdXYZbcd" or die;
 ```
 
 ## $map = build\_map( char => replacement, ... )
@@ -166,6 +197,32 @@ Char::Replace::replace( "abxd", $map ) eq "AAbX" or die;
 ```
 
 Croaks if any key is not exactly one character.
+
+## $compiled = compile\_map( $MAP )
+
+Precompile a replacement map into an optimized 256-byte lookup table.
+Returns a `Char::Replace::CompiledMap` object that can be passed to
+`replace()` or `replace_inplace()` in place of a regular map arrayref.
+
+This avoids rebuilding the lookup table on every call — significant
+performance win when applying the same map to many strings in a loop.
+
+```perl
+my $map = Char::Replace::build_map( 'a' => 'b', 'c' => 'd' );
+my $compiled = Char::Replace::compile_map( $map );
+
+# Hot loop: no per-call overhead for map analysis
+for my $str (@strings) {
+    my $result = Char::Replace::replace( $str, $compiled );
+    ...
+}
+```
+
+**Restrictions:** The map must be eligible for the fast path — every entry
+must be a single-character PV, an IV in 0–255, or undef (identity).
+Maps containing coderefs, multi-character strings, empty strings
+(deletion), or tied entries will cause a croak. Use `replace()` with a regular map
+for those cases.
 
 ## $count = replace\_inplace( $string, $MAP )
 
@@ -198,36 +255,122 @@ UTF-8 safety applies: multi-byte sequences are skipped, only ASCII bytes
 are eligible for replacement. A replacement byte >= 0x80 cannot be written in
 place into a UTF-8 string: that croaks.
 
+## @counts = replace\_inplace\_list( \\@strings, $MAP )
+
+Batch version of `replace_inplace()`: applies the same replacement map to
+every string in the input array **in place**. Returns a list of replacement
+counts (one per element).
+
+```perl
+my $map = Char::Replace::build_map( 'a' => 'X', 'b' => 'Y' );
+my @counts = Char::Replace::replace_inplace_list( \@strings, $map );
+# each $strings[$i] is modified in place; $counts[$i] = number of bytes changed
+```
+
+This is more efficient than calling `replace_inplace()` in a loop because
+the replacement map is analysed once and reused across all strings. When the
+map is eligible for the fast path (1:1 byte replacements), the 256-byte
+lookup table is built once instead of per call.
+
+Input elements that are `undef` or references produce `0` in the output
+(no modification). The same restrictions as `replace_inplace()` apply:
+maps with coderefs, multi-character strings, or empty strings will croak
+unless all entries are fast-path eligible.
+
+Croaks if the first argument is not an array reference.
+
+## @results = replace\_list( \\@strings, $MAP )
+
+Batch version of `replace()`: applies the same replacement map to every
+string in the input array. Returns a list of replaced strings.
+
+```perl
+my $map = Char::Replace::build_map( 'a' => 'X', 'b' => 'Y' );
+my @results = Char::Replace::replace_list( \@strings, $map );
+```
+
+This is more efficient than calling `replace()` in a loop because the
+replacement map is analysed once and reused across all strings. When the
+map is eligible for the fast path (1:1 byte replacements), the 256-byte
+lookup table is built once instead of per call. Both `replace_list()` and
+`replace_inplace_list()` snapshot a fast-path map once per call, so map changes made
+by an element's FETCH are only seen when the map takes the general path.
+
+Input elements that are `undef` or references produce `undef` in the
+output. Numeric values are coerced to strings.
+
+Croaks if the first argument is not an array reference.
+
 ## $string = trim( $string )
 
-trim removes all trailing and leading characters of a string
-Trailing and leading space characters  ' ', '\\r', '\\n', '\\t', '\\f' are removed.
-A new string is returned.
+## $string = trim( $string, $chars )
 
-The removal is performed in XS.
-We only need to look at the beginning and end of the string.
+Removes leading and trailing characters from a string and returns a new string.
 
-The UTF-8 state of a string is preserved.
+When called with a single argument, removes the default whitespace characters:
+`' '`, `'\r'`, `'\n'`, `'\t'`, `'\f'`, `'\v'`.
+
+When called with a second argument `$chars`, only removes characters present
+in that string. Each byte in `$chars` is treated as a character to trim.
+An empty `$chars` string means "trim nothing".
+
+```
+Char::Replace::trim("  hello  ")           eq "hello"    or die;
+Char::Replace::trim("xxhelloxx", "x")      eq "hello"    or die;
+Char::Replace::trim("..a.b.c..", ".")      eq "a.b.c"    or die;
+Char::Replace::trim("00123400", "0")       eq "1234"     or die;
+Char::Replace::trim("xyhelloyx", "xy")     eq "hello"    or die;
+```
+
+The UTF-8 state of the string is preserved. Only ASCII bytes are eligible
+for trimming; multi-byte UTF-8 sequences are never affected.
 
 ## $count = trim\_inplace( $string )
 
-Modifies `$string` in place, removing leading and trailing whitespace.
-Returns the total number of whitespace bytes removed.
+## $count = trim\_inplace( $string, $chars )
+
+Modifies `$string` in place, removing leading and trailing characters.
+Returns the total number of bytes removed.
+
+When called with a single argument, removes the default whitespace characters
+(same set as `trim()`). When called with `$chars`, only removes characters
+present in that string.
 
 Unlike `trim()`, this function does **not** allocate a new string — it
-modifies the existing SV directly. Uses `sv_chop()` internally for
-efficient leading-whitespace removal.
-
-The same whitespace characters as `trim()` are recognized:
-`' '`, `'\r'`, `'\n'`, `'\t'`, `'\f'`.
+modifies the existing SV buffer directly. Uses `sv_chop()` internally for
+efficient leading-character removal.
 
 ```perl
 my $str = "  hello world  ";
 my $n = Char::Replace::trim_inplace( $str );
 # $str is now "hello world", $n is 4
+
+my $csv = ",,value,,";
+my $n2 = Char::Replace::trim_inplace( $csv, "," );
+# $csv is now "value", $n2 is 4
 ```
 
 The UTF-8 state of the string is preserved.
+
+## @results = trim\_list( \\@strings )
+
+## @results = trim\_list( \\@strings, $chars )
+
+Batch version of `trim()`: trims leading and trailing characters from every
+string in the input array. Returns a list of trimmed strings.
+
+```perl
+my @results = Char::Replace::trim_list( \@strings );
+my @results = Char::Replace::trim_list( \@strings, "x" );
+```
+
+This is more efficient than calling `trim()` in a loop because the trim set
+is built once and reused across all strings.
+
+Input elements that are `undef` or references produce `undef` in the output.
+Numeric values are coerced to strings.
+
+Croaks if the first argument is not an array reference.
 
 # Benchmarks
 
@@ -375,6 +518,93 @@ replace_xs    5022/s         6685%          231%            --
 ok 1 => 'done';
 
 done_testing;
+```
+
+## fast path vs replace\_inplace
+
+```perl
+#!perl
+
+use strict;
+use warnings;
+
+use Char::Replace;
+use Benchmark;
+
+# Compare replace() with 1:1 maps (fast path) vs tr// and replace_inplace()
+
+my $latin = <<'EOS';
+Lorem ipsum dolor sit amet, accumsan patrioque mel ei.
+Sumo temporibus ad vix, in veri urbanitas pri, rebum
+nusquam expetendis et eum. Et movet antiopam eum,
+an veri quas pertinax mea. Te pri propriae consequuntur,
+te solum aeque albucius ius.
+Ubique everti recusabo id sea, adhuc vitae quo ea.
+EOS
+
+my @map = @{ Char::Replace::identity_map() };
+$map[ ord('a') ] = 'A';
+$map[ ord('b') ] = 'B';
+$map[ ord('c') ] = 'C';
+$map[ ord('d') ] = 'D';
+
+# Sanity check
+my $str = $latin;
+my $tr_result = do { my $s = $str; $s =~ tr/abcd/ABCD/; $s };
+my $xs_result = Char::Replace::replace( $str, \@map );
+die "mismatch!" unless $tr_result eq $xs_result;
+
+print "=== 1:1 map (fast path eligible): a->A, b->B, c->C, d->D ===\n\n";
+
+for my $label ( "short (8 chars)", "medium (~300 chars)", "long (~30K chars)" ) {
+    my $input = $label =~ /short/  ? "abcdabcd"
+              : $label =~ /medium/ ? $latin
+              :                      $latin x 100;
+
+    print "--- $label ---\n";
+
+    Benchmark::cmpthese( -3 => {
+        'tr///' => sub {
+            my $s = $input;
+            $s =~ tr/abcd/ABCD/;
+            return $s;
+        },
+        'replace()' => sub {
+            return Char::Replace::replace( $input, \@map );
+        },
+        'replace_inplace()' => sub {
+            my $s = $input;
+            Char::Replace::replace_inplace( $s, \@map );
+            return $s;
+        },
+    });
+    print "\n";
+}
+
+# Now test with expansion map (forces general path)
+print "=== expansion map (general path): a->AAA, d->DDD ===\n\n";
+my @emap = @{ Char::Replace::identity_map() };
+$emap[ ord('a') ] = 'AAA';
+$emap[ ord('d') ] = 'DDD';
+
+for my $label ( "short (8 chars)", "medium (~300 chars)" ) {
+    my $input = $label =~ /short/ ? "abcdabcd" : $latin;
+
+    print "--- $label ---\n";
+
+    Benchmark::cmpthese( -3 => {
+        's///' => sub {
+            my $s = $input;
+            $s =~ s/a/AAA/g;
+            $s =~ s/d/DDD/g;
+            return $s;
+        },
+        'replace()' => sub {
+            return Char::Replace::replace( $input, \@emap );
+        },
+    });
+    print "\n";
+}
 ```
 
 ## trim
@@ -552,15 +782,6 @@ pp_trim         12350/s            --          -37%          -99%
 pp_naive_trim   19610/s           59%            --          -99%
 xs_trim       1810099/s        14556%         9130%            --
 ```
-
-# Warnings
-
-Be aware, that this software is still in a very alpha state at this stage.
-Use it as it, patches are welcome. 
-
-# Todo
-
-- handle IV in the map (at this time only PV are expected)
 
 # LICENSE
 
