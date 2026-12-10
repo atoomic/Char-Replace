@@ -148,15 +148,23 @@ jobs:
     container:
       image: perldocker/perl-tester:${{ matrix.perl-version }}
 
+    env:
+      # cpm needs Perl 5.24 or newer: older Perls install their deps with cpanm
+      OLD_PERL: ${{ contains(fromJSON('["5.10","5.12","5.14","5.16","5.18","5.20","5.22"]'), matrix.perl-version) }}
+
     steps:
       - uses: actions/checkout@v4
       - run: perl -V
       - name: install deps using cpm
+        if: env.OLD_PERL != 'true'
         uses: perl-actions/install-with-cpm@v1
         with:
           sudo: false
           cpanfile: "cpanfile"
           args: "--with-all"
+      - name: install deps using cpanm
+        if: env.OLD_PERL == 'true'
+        run: cpanm --notest --installdeps --with-develop --with-all-features .
       - name: Set PERL5LIB to local lib
         run: echo "PERL5LIB=$(pwd)/local/lib/perl5" >> $GITHUB_ENV
       - run: perl Makefile.PL
